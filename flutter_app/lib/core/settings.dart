@@ -92,15 +92,6 @@ class AppSettings extends ChangeNotifier {
     return h >= 22 || h < 8;
   }
 
-  /// The single gate every ambient feature must pass.
-  bool ambientAllowed({required bool systemDnd, required bool reducedMotion}) {
-    if (trustDial == TrustDial.silent) return false;
-    if (!ambientEnabled && trustDial != TrustDial.theater) return false;
-    if (ambientKilled || inQuietHours) return false;
-    if (systemDnd || reducedMotion) return false;
-    return true;
-  }
-
   /// Decaying cold open (build order step 1): how long the launch
   /// sequence runs on THIS launch, or Duration.zero to skip it.
   ///

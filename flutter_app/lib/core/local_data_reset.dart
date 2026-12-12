@@ -1,6 +1,7 @@
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'age_assurance.dart';
+import 'room_turn_ledger.dart';
 import 'secure_keys.dart';
 
 /// The app's own inventory of local preference data, for the
@@ -9,7 +10,8 @@ import 'secure_keys.dart';
 /// The reset removes exactly the keys this inventory names — the
 /// mind store, Danny's stores, the discernment store, age-assurance
 /// state (including the removed legacy confirmation key), the launch
-/// counter, and the per-character provider/stage ID preferences.
+/// counter, the room turn ledger, and the per-character
+/// provider/stage ID preferences.
 /// It does not guess at other apps' or plugins' keys.
 ///
 /// Honest limit: stores already loaded into memory (MindStore,
@@ -31,6 +33,10 @@ class LocalDataReset {
     // else in the inventory.
     'age_21_confirmed',
     'launch_count',
+    // Room turn ledger (added 2026-12-12: the ledger was missing from
+    // this inventory, so a reset silently left every recorded Room
+    // turn behind).
+    RoomTurnLedger.storageKey,
   };
 
   static const List<String> keyPrefixes = [

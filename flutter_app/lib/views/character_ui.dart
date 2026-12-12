@@ -116,8 +116,4 @@ class AgeGate {
     return false;
   }
 
-  /// Backwards-compatible name for existing callers; it now uses
-  /// the fail-closed boundary above and never grants on a tap.
-  static Future<bool> ensure(BuildContext context, CharacterDef c) =>
-      ensureAuthorised(context, c);
 }
