@@ -9,6 +9,7 @@ import 'danny_ledger.dart';
 import 'danny_upgrades.dart';
 import 'inference_router.dart';
 import 'persistent_mind.dart';
+import 'room_turn_ledger.dart';
 import 'thinking.dart';
 import 'time_awareness.dart';
 import 'settings.dart';
@@ -255,12 +256,28 @@ class RoundtableSession extends ChangeNotifier {
     VoiceEngine? voice,
     WebSearchService? search,
     math.Random? rng,
+    RoomTurnLedger? ledger,
+    this.roomId = 'the-room',
   })  : _router = router ?? InferenceRouter.shared,
         _voice = voice ?? VoiceEngine(),
         _search = search ?? WebSearchService(),
+        _ledger = ledger ?? RoomTurnLedger(),
         _turns = TurnEngine(rng ?? math.Random());
 
   final AffectEngine affects;
+
+  /// The ledger this session writes its generated turns to — the
+  /// transcript's durable backing (P0). Injectable for tests.
+  final RoomTurnLedger _ledger;
+  RoomTurnLedger get ledger => _ledger;
+
+  /// The ledger room this table writes to. 'the-room' matches the
+  /// character room view's default room.
+  final String roomId;
+
+  /// Route label recorded for Danny chain turns. Generic turns
+  /// carry the real InferenceTask name ('personaDialogue').
+  static const dannyChainTier = 'dannyChain';
 
   static RoundtableSession? _sharedInstance;
 
@@ -299,6 +316,12 @@ class RoundtableSession extends ChangeNotifier {
   Timer? _timer;
   bool _stepping = false;
 
+  /// Last ledger turn this session wrote — the parent the next
+  /// generated turn replies to, while the ledger's 6-round cap
+  /// allows. Reset by start(), so a new conversation starts a
+  /// new chain.
+  RoomTurn? _lastLedgerTurn;
+
   final Map<String, int> _turnsSince = {};
 
   /// Start a conversation. [topic] may be empty ONLY when
@@ -314,6 +337,7 @@ class RoundtableSession extends ChangeNotifier {
         : TurnEngine.chooseTopic(withCast);
     topicChosenByAgents = topic.trim().isEmpty;
     transcript.clear();
+    _lastLedgerTurn = null;
     failure = null;
     _turnsSince
       ..clear()
@@ -587,6 +611,34 @@ class RoundtableSession extends ChangeNotifier {
 
       _turnsSince.updateAll((k, v) => v + 1);
       _turnsSince[speaker.id] = 0;
+
+      // P0 — ONE ORDERED RECORD: the generated turn goes to the
+      // ledger with its real route label, BEFORE it enters the
+      // transcript, so a failed write fails this session loudly
+      // with transcript and ledger still in agreement — never a
+      // line in one and not the other. A failed turn never
+      // reaches this point (generation threw first), so it
+      // writes nothing. Chain: each turn replies to the previous
+      // ledger turn of this session while the ledger's 6-round
+      // cap allows; the chain then restarts at round 1 — the
+      // ledger's rule, not a workaround. The turn is open floor
+      // (no directed target), and the role is CHARACTER.
+      final parent = _lastLedgerTurn;
+      final round = parent != null &&
+              parent.roundIndex < RoomTurnLedger.maxRounds
+          ? parent.roundIndex + 1
+          : 1;
+      _lastLedgerTurn = await _ledger.addTurn(
+        roomId: roomId,
+        speakerName: speaker.name,
+        speakerRole: 'CHARACTER',
+        replyToTurnId: round == 1 ? null : parent!.id,
+        roundIndex: round,
+        modelTier:
+            useChain ? dannyChainTier : InferenceTask.personaDialogue.name,
+        content: text,
+      );
+
       transcript.add(RoundtableTurn(
         speakerId: speaker.id,
         speakerName: speaker.name,

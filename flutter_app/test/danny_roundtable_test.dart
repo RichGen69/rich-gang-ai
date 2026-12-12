@@ -139,5 +139,26 @@ void main() {
           .toList();
       expect(richardStatements, isEmpty);
     }
+
+    // P0 — the ledger is the transcript's durable backing: every
+    // generated turn appears exactly once, in order, with its
+    // real route label — Danny's chain turns labelled as chain
+    // turns, generic turns with the InferenceTask name.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    final recorded = session.ledger.turnsFor(session.roomId);
+    expect(recorded.length, session.transcript.length,
+        reason: 'ledger and transcript disagree on turn count');
+    for (var i = 0; i < recorded.length; i++) {
+      expect(recorded[i].content, session.transcript[i].text);
+      expect(recorded[i].speakerName, session.transcript[i].speakerName);
+      expect(
+          recorded[i].modelTier,
+          session.transcript[i].speakerId == 'danny'
+              ? RoundtableSession.dannyChainTier
+              : 'personaDialogue');
+    }
+    final ids = recorded.map((t) => t.id).toList();
+    expect(ids.toSet(), hasLength(ids.length),
+        reason: 'a generated turn appears twice in the ledger');
   });
 }
