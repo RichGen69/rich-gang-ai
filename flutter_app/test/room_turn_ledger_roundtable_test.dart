@@ -51,6 +51,34 @@ class _ScriptedRoomRouter extends InferenceRouter {
   }
 }
 
+class _FailingLedger extends RoomTurnLedger {
+  bool failWrites = true;
+
+  @override
+  Future<List<RoomTurn>> addChunkedTurn({
+    required String roomId,
+    required String speakerName,
+    required String speakerRole,
+    String? targetSpeaker,
+    String? content,
+    int? replyToTurnId,
+    int roundIndex = 1,
+    String modelTier = RoomTurnLedger.recordedTier,
+  }) async {
+    if (failWrites) throw StateError('scripted ledger write failure');
+    return super.addChunkedTurn(
+      roomId: roomId,
+      speakerName: speakerName,
+      speakerRole: speakerRole,
+      targetSpeaker: targetSpeaker,
+      content: content,
+      replyToTurnId: replyToTurnId,
+      roundIndex: roundIndex,
+      modelTier: modelTier,
+    );
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -302,5 +330,34 @@ void main() {
     await Future<void>.delayed(const Duration(seconds: 1));
     expect(session.transcript, hasLength(2));
     expect(ledger.turnsFor('test-room-fail'), hasLength(2));
+  });
+
+  test('a ledger write failure surfaces a warning, never silence',
+      () async {
+    final registry = loadRegistry();
+    final ledger = _FailingLedger();
+    final session = buildSession(
+      registry: registry,
+      ledger: ledger,
+      roomId: 'test-room-ledger-warning',
+    );
+    session.cast = [
+      registry.all.firstWhere((c) => c.id == 'dan'),
+      registry.all.firstWhere((c) => c.id == 'sally'),
+    ];
+
+    await session.interject('This line must not vanish quietly.');
+    // The line stays in the transcript, the session is not
+    // failed, and the storage failure is announced.
+    expect(session.transcript, hasLength(1));
+    expect(session.status, isNot(RoundtableStatus.failed));
+    expect(session.ledgerWarning, contains('Ledger write failed'));
+    expect(ledger.turnsFor('test-room-ledger-warning'), isEmpty);
+
+    // The next successful recorded turn clears the warning.
+    ledger.failWrites = false;
+    await session.interject('Storage is back.');
+    expect(session.ledgerWarning, isNull);
+    expect(ledger.turnsFor('test-room-ledger-warning'), hasLength(1));
   });
 }

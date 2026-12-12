@@ -296,6 +296,12 @@ class RoundtableSession extends ChangeNotifier {
 
   RoundtableStatus status = RoundtableStatus.idle;
   String? failure;
+
+  /// Visible warning when a ledger write or save fails. The
+  /// session carries on (the transcript holds the line), but a
+  /// storage failure is announced here, never swallowed.
+  /// Cleared by the next successful recorded turn.
+  String? ledgerWarning;
   String topic = '';
   bool topicChosenByAgents = false;
   List<CharacterDef> cast = const [];
@@ -339,6 +345,7 @@ class RoundtableSession extends ChangeNotifier {
     transcript.clear();
     _lastLedgerTurn = null;
     failure = null;
+    ledgerWarning = null;
     _turnsSince
       ..clear()
       ..addAll({for (final c in cast) c.id: 99});
@@ -435,8 +442,9 @@ class RoundtableSession extends ChangeNotifier {
   /// session's chain head to the last turn written. Returns the
   /// turns written, or an empty list when the content is empty.
   /// Recording cannot fail a good session: the transcript already
-  /// holds the line, so a write error here is swallowed — the
-  /// ledger is the durable backing, not the conversation itself.
+  /// holds the line, so the session carries on — but a write or
+  /// storage error is surfaced in [ledgerWarning], never
+  /// swallowed, so a storage failure cannot go unnoticed.
   /// (A genuine generation failure is different: it throws before
   /// any write and fails the session, as before.)
   Future<List<RoomTurn>> _recordToLedger({
@@ -457,8 +465,15 @@ class RoundtableSession extends ChangeNotifier {
         modelTier: modelTier,
       );
       if (written.isNotEmpty) _lastLedgerTurn = written.last;
+      final storageError = _ledger.lastPersistenceError;
+      ledgerWarning = storageError == null
+          ? null
+          : 'Ledger storage failed — turns are in memory only '
+              'and will not survive a restart ($storageError).';
       return written;
-    } catch (_) {
+    } catch (e) {
+      ledgerWarning = 'Ledger write failed — this turn is in the '
+          'transcript but was not recorded ($e).';
       return [];
     }
   }

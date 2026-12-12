@@ -157,6 +157,12 @@ class RoomTurnLedger {
 
   final List<RoomTurn> _turns = [];
 
+  /// Last persistence failure, or null when the last load/save
+  /// succeeded. Persistence degrades to in-memory only on
+  /// failure, but never silently: callers surface this so a
+  /// storage failure is announced, not swallowed (2026-12-12).
+  String? lastPersistenceError;
+
   List<RoomTurn> get all => List.unmodifiable(_turns);
 
   /// Turns for one room, in insertion order (oldest first).
@@ -174,32 +180,49 @@ class RoomTurnLedger {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(storageKey);
-      if (raw == null) return;
+      if (raw == null) {
+        lastPersistenceError = null;
+        return;
+      }
       final decoded = jsonDecode(raw);
-      if (decoded is! List) return;
+      if (decoded is! List) {
+        lastPersistenceError = 'stored ledger is malformed; starting empty';
+        return;
+      }
       final restored = <RoomTurn>[];
       for (final item in decoded) {
         final turn = RoomTurn.fromJson(item);
-        if (turn == null) return; // Malformed: empty, never partial.
+        if (turn == null) {
+          // Malformed: empty, never partial — and announced.
+          lastPersistenceError =
+              'stored ledger is malformed; starting empty';
+          return;
+        }
         restored.add(turn);
       }
       _turns
         ..clear()
         ..addAll(restored);
-    } catch (_) {
+      lastPersistenceError = null;
+    } catch (e) {
       _turns.clear();
+      lastPersistenceError = 'ledger load failed: $e';
     }
   }
 
   Future<void> _save() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(
+      final ok = await prefs.setString(
         storageKey,
         jsonEncode([for (final t in _turns) t.toJson()]),
       );
-    } catch (_) {
-      // Persistence failure degrades to in-memory only.
+      lastPersistenceError =
+          ok ? null : 'ledger save was refused by storage';
+    } catch (e) {
+      // Persistence failure degrades to in-memory only — and is
+      // recorded in lastPersistenceError for the UI to surface.
+      lastPersistenceError = 'ledger save failed: $e';
     }
   }
 

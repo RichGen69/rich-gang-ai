@@ -160,6 +160,12 @@ class _RoundtableViewState extends State<RoundtableView> {
                   style: const TextStyle(color: Obsidian.red, fontSize: 12)),
             ),
         ]),
+        if (session.ledgerWarning != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(session.ledgerWarning!,
+                style: const TextStyle(color: Obsidian.red, fontSize: 12)),
+          ),
       ],
     );
   }
@@ -358,6 +364,13 @@ class _RoundtableViewState extends State<RoundtableView> {
                         Padding(
                           padding: const EdgeInsets.only(top: 6),
                           child: Text(session!.failure!,
+                              style: const TextStyle(
+                                  color: Obsidian.red, fontSize: 12)),
+                        ),
+                      if (session?.ledgerWarning != null)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(session!.ledgerWarning!,
                               style: const TextStyle(
                                   color: Obsidian.red, fontSize: 12)),
                         ),
