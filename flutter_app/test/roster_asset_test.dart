@@ -8,14 +8,15 @@ import 'package:rich_gang_ai/core/character.dart';
 /// the registry load empty in the app), Crazy Kelly replaced
 /// Cougar Kelly on 2026-10-21 at Richard's direction, and the
 /// registry-only entries (13 Tier-10 expansion + 19 WTF Zone
-/// multiverse, 2026-10-25) must stay honestly flagged as
-/// registry-only (uncast voice, no portrait) instead of
-/// silently acquiring configured-looking defaults. Danny — added
-/// 2026-10-23 registry-only — was promoted the same day to the
-/// flagship tier ('configured_voice_uncast'): everything wired
-/// except his ElevenLabs voice, which stays honestly uncast
-/// because no documented unused premade voice exists to cast him
-/// with and inventing an id is forbidden.
+/// multiverse, 2026-10-25, + 7 persona-locked expansion,
+/// 2026-11-29) must stay honestly flagged as registry-only
+/// (uncast voice, no portrait) instead of silently acquiring
+/// configured-looking defaults. Danny — added 2026-10-23
+/// registry-only — was promoted the same day to the flagship tier
+/// ('configured_voice_uncast'): everything wired except his
+/// ElevenLabs voice, which stays honestly uncast because no
+/// documented unused premade voice exists to cast him with and
+/// inventing an id is forbidden.
 void main() {
   test('shipped characters.json parses fully, with the Kelly swap',
       () {
@@ -24,7 +25,7 @@ void main() {
     final defs = (decoded['characters'] as List<dynamic>)
         .map((e) => CharacterDef.fromJson(e as Map<String, dynamic>))
         .toList();
-    expect(defs, hasLength(42));
+    expect(defs, hasLength(49));
     final ids = defs.map((d) => d.id).toSet();
     expect(ids, contains('crazy_kelly'));
     expect(ids, isNot(contains('cougar_kelly')));
@@ -61,7 +62,7 @@ void main() {
     expect(zodiacs.toSet(), hasLength(zodiacs.length));
 
     final registryOnly = defs.where((d) => d.isRegistryOnly).toList();
-    expect(registryOnly, hasLength(32));
+    expect(registryOnly, hasLength(39));
 
     // Danny (added 2026-10-23 at Richard's direction — "Build a
     // copy of your self in this app as well and call it danny"),
@@ -217,7 +218,7 @@ void main() {
 
     // Naming-collision lock (Kelly/Wildcard fixed 2026-10-22,
     // Tammy/Oracle fixed the same day): every display name is
-    // unique across the 42, and no registry-only character's name
+    // unique across the 49, and no registry-only character's name
     // repeats a configured character's title.
     final displays = defs.map((d) => d.displayName).toList();
     expect(displays.toSet(), hasLength(displays.length));
@@ -298,6 +299,65 @@ void main() {
       expect(g.core, isNot(contains('Vice City')));
       expect(g.personality, isNot(contains('Vice City')));
     }
+  });
+
+  test('persona-locked expansion (2026-11-29) is registry-only, '
+      'unvoiced, unportraited, and locked', () {
+    final raw = File('assets/characters.json').readAsStringSync();
+    final decoded = jsonDecode(raw) as Map<String, dynamic>;
+    final defs = (decoded['characters'] as List<dynamic>)
+        .map((e) => CharacterDef.fromJson(e as Map<String, dynamic>))
+        .toList();
+
+    // The seven from Richard's 2026-11-29 expansion. They carry
+    // full persona-lock data (voice sample, tics, obsession) and a
+    // model badge — but NO voice casting, NO portrait, NO numeric
+    // baselines. The badge is a label carried verbatim, not a
+    // verified live provider route, and inventing any of the
+    // missing pieces is forbidden.
+    const locked = {
+      'lucifer_morningstar': 'frontier/morningstar-core',
+      'mammon': 'openai/gpt-6-luna',
+      'azazel': 'anthropic/claude-opus-5',
+      'lilith': 'google/gemini-3-flash-preview',
+      'beelzebub': 'anthropic/claude-haiku-4.5',
+      'richard_iamrich': 'frontier/richgang-core',
+      'bosworth': 'google/gemini-2.5-flash-lite',
+    };
+    const samples = {
+      'lucifer_morningstar': 'I declined a promotion',
+      'mammon': 'terrible liquidity',
+      'azazel': 'You already know this',
+      'lilith': 'I wanted a horizon',
+      'beelzebub': 'lamb shank was fine',
+      'richard_iamrich': "Now it's nine, family",
+      'bosworth': 'The deal stinks',
+    };
+    for (final entry in locked.entries) {
+      final d = defs.firstWhere((x) => x.id == entry.key);
+      expect(d.isRegistryOnly, isTrue);
+      expect(d.portrait, isNull);
+      expect(d.voice.isUncast, isTrue);
+      expect(d.roles, contains(CharacterRole.unhinged));
+      expect(d.modelBadge, entry.value);
+      expect(d.hasPersonaLock, isTrue);
+      expect(d.personaSample, contains(samples[entry.key]));
+      expect(d.personaTics, isNotEmpty);
+      expect(d.personaObsession, isNotEmpty);
+      expect(d.core, isNotEmpty);
+      expect(d.personality, isNotEmpty);
+      expect(d.speechStyle, isNotEmpty);
+    }
+
+    // The lock belongs ONLY to the seven. Danny — whose prompt
+    // carries truthful self-knowledge instead — and every other
+    // character must not gain it silently.
+    final others =
+        defs.where((d) => !locked.containsKey(d.id)).toList();
+    expect(others.every((d) => !d.hasPersonaLock), isTrue);
+    expect(others.every((d) => d.modelBadge == null), isTrue);
+    final danny = defs.firstWhere((d) => d.id == 'danny');
+    expect(danny.hasPersonaLock, isFalse);
   });
 
   test('chain of command (ordered 2026-10-25) is written into the roster',

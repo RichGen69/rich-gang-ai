@@ -15,6 +15,7 @@ import '../core/time_awareness.dart';
 import '../theme/obsidian.dart';
 import 'avatar_stage_view.dart';
 import 'character_chat_view.dart';
+import 'character_room_view.dart';
 import 'character_ui.dart';
 import 'command_screen.dart';
 import 'interrogation_view.dart';
@@ -405,6 +406,25 @@ class _TheRoomState extends State<TheRoom> {
               ),
               icon: const Icon(Icons.terminal),
               label: const Text('Command — live daemon state'),
+            ),
+          ),
+        ),
+        // ---------- CHARACTER ROOM — DIRECTED TURNS ----------
+        // Recorded turns only (see character_room_view.dart): the
+        // view records directed / open-floor turns in the on-device
+        // ledger. It generates nothing — live character turns
+        // happen in the Roundtable.
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                    builder: (_) => const CharacterRoomView()),
+              ),
+              icon: const Icon(Icons.forum_outlined),
+              label: const Text('Character Room — directed turns'),
             ),
           ),
         ),

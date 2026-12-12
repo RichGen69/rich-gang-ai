@@ -168,6 +168,10 @@ class CharacterDef {
     this.toneSpec,
     this.toneByEmotion = const {},
     this.gifts = const {},
+    this.modelBadge,
+    this.personaSample,
+    this.personaTics,
+    this.personaObsession,
     this.status = 'configured',
   });
 
@@ -285,6 +289,33 @@ class CharacterDef {
   /// are wired mechanisms and which are persona traits. Empty for
   /// other characters.
   final Map<String, String> gifts;
+
+  /// Model badge for a persona-locked character (e.g.
+  /// "frontier/morningstar-core") — a LABEL carried verbatim from
+  /// the roster spec, nothing more. It is NOT a verified live
+  /// provider route: no provider in this build is known to serve
+  /// that slug, and nothing in the app calls it. Null for every
+  /// character without a persona lock.
+  final String? modelBadge;
+
+  /// Persona-lock data (2026-11-29 expansion — Lucifer, Mammon,
+  /// Azazel, Lilith, Beelzebub, Richard Lambeth, Bosworth): the
+  /// voice sample, verbal tics, and obsession that the prompt
+  /// builder re-asserts on every call so the character stays
+  /// itself. Null for every other character — Danny included, so
+  /// his truthful self-knowledge is never displaced by a lock.
+  final String? personaSample;
+  final String? personaTics;
+  final String? personaObsession;
+
+  /// True only when this character carries a persona lock (a
+  /// non-empty voice sample). The prompt builder gates the lock
+  /// on this — presence of the data, not an id list — so a
+  /// character can only gain the lock by carrying the data in
+  /// the shipped roster.
+  bool get hasPersonaLock =>
+      personaSample != null && personaSample!.trim().isNotEmpty;
+
   String? get zodiacOrCelestial => zodiac ?? celestial;
 
   final VoiceCasting voice;
@@ -342,6 +373,10 @@ class CharacterDef {
       gifts: (j['gifts'] as Map<String, dynamic>?)
               ?.map((k, v) => MapEntry(k, v.toString())) ??
           const {},
+      modelBadge: j['model_badge'] as String?,
+      personaSample: j['persona_sample'] as String?,
+      personaTics: j['persona_tics'] as String?,
+      personaObsession: j['persona_obsession'] as String?,
       voice: VoiceCasting.fromJson(j['voice'] as Map<String, dynamic>?),
       avatar3d: Avatar3DConfig.fromJson(j['avatar3d']),
       portrait: j['portrait'] as String?,

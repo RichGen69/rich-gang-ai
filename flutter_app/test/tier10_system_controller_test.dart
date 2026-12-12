@@ -162,6 +162,19 @@ void main() {
       'mop',
       'octavia_shears',
     ];
+    // Persona-locked expansion, 2026-11-29 (Richard's direction):
+    // 7 registry-only entries carrying persona-lock data (voice
+    // sample, tics, obsession) and a model badge — no voice
+    // casting, no portrait, no numeric baselines.
+    const personaLocked = [
+      'lucifer_morningstar',
+      'mammon',
+      'azazel',
+      'lilith',
+      'beelzebub',
+      'richard_iamrich',
+      'bosworth',
+    ];
 
     test('every supplied id loads exactly once', () {
       for (final id in [
@@ -169,6 +182,7 @@ void main() {
         ...flagship,
         ...expansion,
         ...multiverse,
+        ...personaLocked,
       ]) {
         expect(registry.byId(id), isNotNull, reason: id);
       }
@@ -177,7 +191,8 @@ void main() {
           originalNine.length +
               flagship.length +
               expansion.length +
-              multiverse.length);
+              multiverse.length +
+              personaLocked.length);
     });
 
     test('Danny leads the roster in the flagship tier', () {
