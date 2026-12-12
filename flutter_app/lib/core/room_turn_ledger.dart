@@ -19,21 +19,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 ///
 /// WHAT IT DOES NOT DO: it generates no replies, calls no model,
 /// and claims no live model call. A turn recorded here is a turn
-/// somebody (Richard, or a character line he entered) actually
-/// posted — never a generated line. The [modelTier] on each turn is
-/// a LABEL recorded as data only: the default [recordedTier] means
-/// "recorded locally, no model call was made for this turn". A
-/// caller that DID generate a turn through inference may pass the
-/// real route label instead (e.g. the InferenceTask name). The
+/// somebody actually posted — Richard's own line, a character
+/// line he entered, or a line the Roundtable generated through
+/// real inference (P0: generated turns are recorded with their
+/// real route label, e.g. the InferenceTask name). The [modelTier]
+/// on each turn is a LABEL recorded as data only: the default
+/// [recordedTier] means "recorded locally, no model call was made
+/// for this turn". A caller that DID generate a turn through
+/// inference passes the real route label instead. The
 /// gemini-4-neon / hydrogen / carbon tier names from the pasted
 /// spec do not exist in this codebase and are never used here.
 ///
 /// RULES, enforced on every insert (a rejection throws, and the
 /// view shows the message — nothing is silently dropped):
-/// - content is 1..[maxTurnChars] characters;
+/// - content is 1..[maxTurnChars] characters for [addTurn];
+///   [addChunkedTurn] records longer content as sequential
+///   chained turns instead, so nothing is ever dropped or
+///   truncated on length;
 /// - speakerName is 1..[maxSpeakerNameChars] characters;
 /// - speakerRole is USER, CHARACTER, or SWAT;
-/// - roundIndex is 1..[maxRounds] (6) — a chain cannot loop forever;
+/// - roundIndex is 1.. with no cap — one continuous chain;
 /// - a turn WITH a replyToTurnId must reply to a turn that exists
 ///   in the SAME room, and its roundIndex must be exactly the
 ///   parent's roundIndex + 1 (no skipping ahead, no replaying);
@@ -144,7 +149,6 @@ class RoomTurnLedger {
   static const recordedTier = 'recorded';
 
   static const maxTurnChars = 4000;
-  static const maxRounds = 6;
   static const maxSpeakerNameChars = 64;
   static const maxRoomIdChars = 64;
   static const allowedRoles = {'USER', 'CHARACTER', 'SWAT'};
@@ -211,6 +215,8 @@ class RoomTurnLedger {
   /// (bad role, empty/oversize content or names, out-of-range
   /// round) and [StateError] when a reply references a turn that
   /// does not exist in this room or breaks the round chain.
+  /// Content is trimmed before storing; a turn longer than
+  /// [maxTurnChars] belongs in [addChunkedTurn] instead.
   Future<RoomTurn> addTurn({
     required String roomId,
     required String speakerName,
@@ -244,10 +250,131 @@ class RoomTurnLedger {
       throw ArgumentError(
           'targetSpeaker must be at most $maxSpeakerNameChars characters');
     }
-    if (roundIndex < 1 || roundIndex > maxRounds) {
-      throw ArgumentError('roundIndex must be 1..$maxRounds');
-    }
+    return _insert(
+      room: room,
+      speaker: speaker,
+      role: role,
+      target: cleanTarget,
+      text: text,
+      replyToTurnId: replyToTurnId,
+      roundIndex: roundIndex,
+      modelTier: modelTier,
+    );
+  }
 
+  /// Records content of any length as sequential chained turns —
+  /// the same speaker, role, target and tier label, each piece at
+  /// most [maxTurnChars], chained as replies in order. Nothing is
+  /// dropped or truncated: the pieces concatenate to the trimmed
+  /// input exactly. An empty or whitespace-only input records
+  /// nothing and returns an empty list. The first piece replies
+  /// to [replyToTurnId] (or starts a chain at [roundIndex]);
+  /// every later piece replies to the piece before it.
+  Future<List<RoomTurn>> addChunkedTurn({
+    required String roomId,
+    required String speakerName,
+    required String speakerRole,
+    String? targetSpeaker,
+    String? content,
+    int? replyToTurnId,
+    int roundIndex = 1,
+    String modelTier = recordedTier,
+  }) async {
+    final text = content?.trim() ?? '';
+    if (text.isEmpty) return [];
+    final room = roomId.trim();
+    if (room.isEmpty || room.length > maxRoomIdChars) {
+      throw ArgumentError('roomId must be 1..$maxRoomIdChars characters');
+    }
+    final speaker = speakerName.trim();
+    if (speaker.isEmpty || speaker.length > maxSpeakerNameChars) {
+      throw ArgumentError(
+          'speakerName must be 1..$maxSpeakerNameChars characters');
+    }
+    final role = speakerRole.trim().toUpperCase();
+    if (!allowedRoles.contains(role)) {
+      throw ArgumentError('speakerRole must be USER, CHARACTER, or SWAT');
+    }
+    final target = targetSpeaker?.trim();
+    final cleanTarget = (target == null || target.isEmpty) ? null : target;
+    if (cleanTarget != null && cleanTarget.length > maxSpeakerNameChars) {
+      throw ArgumentError(
+          'targetSpeaker must be at most $maxSpeakerNameChars characters');
+    }
+    final pieces = _chunkText(text);
+    final written = <RoomTurn>[];
+    var parentId = replyToTurnId;
+    var round = roundIndex;
+    for (final piece in pieces) {
+      final turn = await _insert(
+        room: room,
+        speaker: speaker,
+        role: role,
+        target: cleanTarget,
+        text: piece,
+        replyToTurnId: parentId,
+        roundIndex: round,
+        modelTier: modelTier,
+      );
+      written.add(turn);
+      parentId = turn.id;
+      round = turn.roundIndex + 1;
+    }
+    return written;
+  }
+
+  /// Splits [text] into pieces of at most [maxTurnChars] that
+  /// concatenate back to [text] exactly. Splits prefer the last
+  /// whitespace inside the window so words stay whole; with no
+  /// whitespace in the window the split is a hard cut. The split
+  /// point keeps the whitespace on the earlier piece, so no
+  /// character is ever lost at a boundary.
+  static List<String> _chunkText(String text) {
+    final pieces = <String>[];
+    var rest = text;
+    while (rest.length > maxTurnChars) {
+      var split = -1;
+      for (var i = maxTurnChars - 1; i >= 0; i--) {
+        final c = rest.codeUnitAt(i);
+        if (c == 0x20 || c == 0x0A || c == 0x09) {
+          split = i;
+          break;
+        }
+      }
+      if (split <= 0) {
+        // No whitespace to split on (or only at position 0, which
+        // would make an empty first piece): hard cut at the cap.
+        pieces.add(rest.substring(0, maxTurnChars));
+        rest = rest.substring(maxTurnChars);
+      } else {
+        pieces.add(rest.substring(0, split + 1));
+        rest = rest.substring(split + 1);
+      }
+    }
+    pieces.add(rest);
+    return pieces;
+  }
+
+  /// Inserts one already-scrubbed turn. Validates the reply chain
+  /// and round: a reply must reference a turn in the same room and
+  /// advance exactly one round; a chain start must be round 1.
+  /// Rounds are unbounded — one continuous chain, no restart.
+  Future<RoomTurn> _insert({
+    required String room,
+    required String speaker,
+    required String role,
+    required String? target,
+    required String text,
+    required int? replyToTurnId,
+    required int roundIndex,
+    required String modelTier,
+  }) async {
+    if (text.isEmpty || text.length > maxTurnChars) {
+      throw ArgumentError('content must be 1..$maxTurnChars characters');
+    }
+    if (roundIndex < 1) {
+      throw ArgumentError('roundIndex must be at least 1');
+    }
     RoomTurn? parent;
     if (replyToTurnId != null) {
       if (replyToTurnId <= 0) {
@@ -274,7 +401,7 @@ class RoomTurnLedger {
       roomId: room,
       speakerName: speaker,
       speakerRole: role,
-      targetSpeaker: cleanTarget,
+      targetSpeaker: target,
       replyToTurnId: replyToTurnId,
       roundIndex: roundIndex,
       modelTier: modelTier,

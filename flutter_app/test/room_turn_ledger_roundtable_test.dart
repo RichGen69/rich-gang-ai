@@ -23,10 +23,17 @@ import 'package:rich_gang_ai/core/roundtable.dart';
 /// canned lines contain no web-search cue words, so no search
 /// runs either.
 class _ScriptedRoomRouter extends InferenceRouter {
-  _ScriptedRoomRouter({this.throwOnCall = 0});
+  _ScriptedRoomRouter(
+      {this.throwOnCall = 0, this.emptyOnCall = 0, this.longOnCall = 0});
 
   /// Throw on this 1-based call (0 = never throw).
   final int throwOnCall;
+
+  /// Return an empty line on this 1-based call (0 = never).
+  final int emptyOnCall;
+
+  /// Return a 5000-char line on this 1-based call (0 = never).
+  final int longOnCall;
   int calls = 0;
 
   @override
@@ -35,6 +42,10 @@ class _ScriptedRoomRouter extends InferenceRouter {
     calls++;
     if (throwOnCall > 0 && calls == throwOnCall) {
       throw StateError('scripted inference failure');
+    }
+    if (emptyOnCall > 0 && calls == emptyOnCall) return '';
+    if (longOnCall > 0 && calls == longOnCall) {
+      return '${'ab ' * 1666}ab';
     }
     return 'Table line $calls: the room talks.';
   }
@@ -129,8 +140,7 @@ void main() {
         recorded.map((t) => t.modelTier).toList());
   });
 
-  test('chains advance one round each and restart at the 6-round cap',
-      () async {
+  test('chains keep incrementing past 6 — one unbroken chain', () async {
     final registry = loadRegistry();
     final ledger = RoomTurnLedger();
     await ledger.load();
@@ -143,19 +153,116 @@ void main() {
     final sally = registry.all.firstWhere((c) => c.id == 'sally');
     session.start(withCast: [dan, sally], topic: 'ledger chains');
 
-    await driveToTurns(session, 7);
+    await driveToTurns(session, 10);
 
     final recorded = ledger.turnsFor('test-room-chain');
-    expect(recorded, hasLength(7));
+    expect(recorded, hasLength(10));
     expect(recorded.map((t) => t.roundIndex).toList(),
-        [1, 2, 3, 4, 5, 6, 1]);
-    for (var i = 1; i < 6; i++) {
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    for (var i = 1; i < recorded.length; i++) {
       expect(recorded[i].replyToTurnId, recorded[i - 1].id);
     }
-    // Turn 7 starts a fresh chain — the ledger's 6-round rule,
-    // not a workaround.
-    expect(recorded[6].replyToTurnId, isNull);
-    expect(recorded[6].roundIndex, 1);
+  });
+
+  test('a 5000-char turn lands complete across chained ledger turns',
+      () async {
+    final registry = loadRegistry();
+    final ledger = RoomTurnLedger();
+    await ledger.load();
+    final session = buildSession(
+      registry: registry,
+      ledger: ledger,
+      roomId: 'test-room-long',
+      router: _ScriptedRoomRouter(longOnCall: 1),
+    );
+    final dan = registry.all.firstWhere((c) => c.id == 'dan');
+    final sally = registry.all.firstWhere((c) => c.id == 'sally');
+    session.start(withCast: [dan, sally], topic: 'ledger long lines');
+
+    await driveToTurns(session, 2);
+
+    // The transcript holds the full 5000-char line as one turn.
+    expect(session.transcript, hasLength(2));
+    expect(session.transcript[0].text, hasLength(5000));
+    // The ledger holds it as two chained turns, same label.
+    final recorded = ledger.turnsFor('test-room-long');
+    expect(recorded, hasLength(3));
+    expect(recorded[0].content + recorded[1].content,
+        session.transcript[0].text);
+    expect(recorded[0].modelTier, 'personaDialogue');
+    expect(recorded[1].modelTier, 'personaDialogue');
+    expect(recorded[1].replyToTurnId, recorded[0].id);
+    expect(recorded[2].replyToTurnId, recorded[1].id);
+    expect(recorded.map((t) => t.roundIndex).toList(), [1, 2, 3]);
+    expect(recorded[2].content, session.transcript[1].text);
+  });
+
+  test('an empty turn writes nothing and the session continues', () async {
+    final registry = loadRegistry();
+    final ledger = RoomTurnLedger();
+    await ledger.load();
+    final session = buildSession(
+      registry: registry,
+      ledger: ledger,
+      roomId: 'test-room-empty',
+      router: _ScriptedRoomRouter(emptyOnCall: 2),
+    );
+    final dan = registry.all.firstWhere((c) => c.id == 'dan');
+    final sally = registry.all.firstWhere((c) => c.id == 'sally');
+    session.start(withCast: [dan, sally], topic: 'ledger empty lines');
+
+    await driveToTurns(session, 2);
+
+    // Two real turns (calls 1 and 3); the empty call 2 recorded
+    // nothing and added no transcript line. Call 3 only happened
+    // because the loop carried on past the empty turn — that is
+    // the proof the session continued. (driveToTurns pauses the
+    // session at the end, so status is paused here, not running.)
+    expect(session.transcript, hasLength(2));
+    expect(session.transcript.map((t) => t.text).toList(),
+        ['Table line 1: the room talks.', 'Table line 3: the room talks.']);
+    final recorded = ledger.turnsFor('test-room-empty');
+    expect(recorded, hasLength(2));
+    expect(recorded.map((t) => t.content).toList(),
+        session.transcript.map((t) => t.text).toList());
+    expect(recorded.every((t) => t.content.isNotEmpty), isTrue);
+  });
+
+  test('an interjection lands as a USER turn in order between generated turns',
+      () async {
+    final registry = loadRegistry();
+    final ledger = RoomTurnLedger();
+    await ledger.load();
+    final session = buildSession(
+      registry: registry,
+      ledger: ledger,
+      roomId: 'test-room-interject',
+    );
+    final dan = registry.all.firstWhere((c) => c.id == 'dan');
+    final sally = registry.all.firstWhere((c) => c.id == 'sally');
+    session.start(withCast: [dan, sally], topic: 'ledger interjections');
+
+    await driveToTurns(session, 1);
+
+    // Interject while settled (no step in flight): the write is
+    // awaited, so ledger order matches transcript order.
+    await session.interject('Richard here — carry on.');
+
+    await driveToTurns(session, 3);
+
+    expect(session.transcript, hasLength(3));
+    expect(session.transcript[1].isUser, isTrue);
+    expect(session.transcript[1].text, 'Richard here — carry on.');
+    final recorded = ledger.turnsFor('test-room-interject');
+    expect(recorded, hasLength(3));
+    expect(recorded.map((t) => t.speakerRole).toList(),
+        ['CHARACTER', 'USER', 'CHARACTER']);
+    expect(recorded[1].speakerName, 'Richard');
+    expect(recorded[1].content, 'Richard here — carry on.');
+    expect(recorded[1].modelTier, RoomTurnLedger.recordedTier);
+    expect(recorded.map((t) => t.roundIndex).toList(), [1, 2, 3]);
+    expect(recorded[1].replyToTurnId, recorded[0].id);
+    expect(recorded[2].replyToTurnId, recorded[1].id);
   });
 
   test('a failed turn writes nothing to the ledger', () async {

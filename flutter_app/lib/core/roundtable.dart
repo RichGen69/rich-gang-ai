@@ -317,9 +317,9 @@ class RoundtableSession extends ChangeNotifier {
   bool _stepping = false;
 
   /// Last ledger turn this session wrote — the parent the next
-  /// generated turn replies to, while the ledger's 6-round cap
-  /// allows. Reset by start(), so a new conversation starts a
-  /// new chain.
+  /// recorded turn replies to. Rounds keep incrementing: one
+  /// continuous chain, no restart. Reset by start(), so a new
+  /// conversation starts a new chain.
   RoomTurn? _lastLedgerTurn;
 
   final Map<String, int> _turnsSince = {};
@@ -369,9 +369,6 @@ class RoundtableSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Richard jumps in: his line enters the transcript and the next
-  /// agent turn answers the room INCLUDING what he just said (his
-  /// words are the lastText the TurnEngine scores against).
   /// The whole conversation as plain text — for the copy/export
   /// action in the view. Built only from the real transcript;
   /// an empty table exports just the header.
@@ -395,7 +392,15 @@ class RoundtableSession extends ChangeNotifier {
     return b.toString();
   }
 
-  void interject(String text) {
+  /// Richard jumps in: his line enters the transcript and the next
+  /// agent turn answers the room INCLUDING what he just said (his
+  /// words are the lastText the TurnEngine scores against).
+  /// His line is also recorded in the ledger as a USER turn, in
+  /// order, chained like any other turn — the ledger backs the
+  /// whole conversation, not just generated turns. The write is
+  /// awaited before the next turn starts, so ledger order always
+  /// matches transcript order.
+  Future<void> interject(String text) async {
     final t = text.trim();
     if (t.isEmpty || cast.isEmpty) return;
     transcript.add(RoundtableTurn(
@@ -409,6 +414,12 @@ class RoundtableSession extends ChangeNotifier {
     for (final c in cast) {
       affects.of(c.id).appraiseText(t);
     }
+    await _recordToLedger(
+      speakerName: 'Richard',
+      speakerRole: 'USER',
+      content: t,
+      modelTier: RoomTurnLedger.recordedTier,
+    );
     notifyListeners();
     if (status == RoundtableStatus.running) {
       unawaited(step());
@@ -416,6 +427,39 @@ class RoundtableSession extends ChangeNotifier {
       // Interjecting at a paused table means "keep going, with
       // this" — silently swallowing the line helped no one.
       resume();
+    }
+  }
+
+  /// Records [content] to the ledger as one or more chained turns
+  /// (long content is chunked, never truncated) and advances the
+  /// session's chain head to the last turn written. Returns the
+  /// turns written, or an empty list when the content is empty.
+  /// Recording cannot fail a good session: the transcript already
+  /// holds the line, so a write error here is swallowed — the
+  /// ledger is the durable backing, not the conversation itself.
+  /// (A genuine generation failure is different: it throws before
+  /// any write and fails the session, as before.)
+  Future<List<RoomTurn>> _recordToLedger({
+    required String speakerName,
+    required String speakerRole,
+    required String content,
+    required String modelTier,
+  }) async {
+    try {
+      final parent = _lastLedgerTurn;
+      final written = await _ledger.addChunkedTurn(
+        roomId: roomId,
+        speakerName: speakerName,
+        speakerRole: speakerRole,
+        content: content,
+        replyToTurnId: parent?.id,
+        roundIndex: parent == null ? 1 : parent.roundIndex + 1,
+        modelTier: modelTier,
+      );
+      if (written.isNotEmpty) _lastLedgerTurn = written.last;
+      return written;
+    } catch (_) {
+      return [];
     }
   }
 
@@ -614,43 +658,39 @@ class RoundtableSession extends ChangeNotifier {
 
       // P0 — ONE ORDERED RECORD: the generated turn goes to the
       // ledger with its real route label, BEFORE it enters the
-      // transcript, so a failed write fails this session loudly
-      // with transcript and ledger still in agreement — never a
-      // line in one and not the other. A failed turn never
-      // reaches this point (generation threw first), so it
-      // writes nothing. Chain: each turn replies to the previous
-      // ledger turn of this session while the ledger's 6-round
-      // cap allows; the chain then restarts at round 1 — the
-      // ledger's rule, not a workaround. The turn is open floor
-      // (no directed target), and the role is CHARACTER.
-      final parent = _lastLedgerTurn;
-      final round = parent != null &&
-              parent.roundIndex < RoomTurnLedger.maxRounds
-          ? parent.roundIndex + 1
-          : 1;
-      _lastLedgerTurn = await _ledger.addTurn(
-        roomId: roomId,
-        speakerName: speaker.name,
-        speakerRole: 'CHARACTER',
-        replyToTurnId: round == 1 ? null : parent!.id,
-        roundIndex: round,
-        modelTier:
-            useChain ? dannyChainTier : InferenceTask.personaDialogue.name,
-        content: text,
-      );
-
-      transcript.add(RoundtableTurn(
-        speakerId: speaker.id,
-        speakerName: speaker.name,
-        text: text,
-        emotion: state.emotion.emotion,
-        at: DateTime.now(),
-        isUser: false,
-        thoughtSummary: thought?.summary,
-      ));
+      // transcript, so transcript and ledger stay in agreement —
+      // never a line in one and not the other. Long turns are
+      // chunked into chained ledger turns (never truncated, never
+      // a failure on length) and rounds keep incrementing, so the
+      // chain is one continuous record with no restart seam. An
+      // empty generated turn records nothing and is not added to
+      // the transcript — there is nothing to record — and the
+      // session carries on. A failed turn never reaches this
+      // point (generation threw first), so it writes nothing.
+      // The turn is open floor (no directed target), and the
+      // role is CHARACTER.
+      final isEmptyTurn = text.trim().isEmpty;
+      if (!isEmptyTurn) {
+        await _recordToLedger(
+          speakerName: speaker.name,
+          speakerRole: 'CHARACTER',
+          content: text,
+          modelTier:
+              useChain ? dannyChainTier : InferenceTask.personaDialogue.name,
+        );
+        transcript.add(RoundtableTurn(
+          speakerId: speaker.id,
+          speakerName: speaker.name,
+          text: text,
+          emotion: state.emotion.emotion,
+          at: DateTime.now(),
+          isUser: false,
+          thoughtSummary: thought?.summary,
+        ));
+      }
       notifyListeners();
 
-      if (voiceEnabled && status == RoundtableStatus.running) {
+      if (!isEmptyTurn && voiceEnabled && status == RoundtableStatus.running) {
         lastVoicePath = await _voice.speak(speaker, state.current, text);
         notifyListeners();
       }

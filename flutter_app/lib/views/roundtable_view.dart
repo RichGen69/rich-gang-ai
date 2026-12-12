@@ -450,7 +450,10 @@ class _RoundtableViewState extends State<RoundtableView> {
     final text = _interject.text.trim();
     if (session == null || text.isEmpty) return;
     _interject.clear();
-    session.interject(text);
+    // interject() records the line in the ledger before the next
+    // turn starts; the write is awaited inside it, the call itself
+    // is fire-and-forget from the button.
+    unawaited(session.interject(text));
   }
 
   Widget _turn(RoundtableTurn t) {
