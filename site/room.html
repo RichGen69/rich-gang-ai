@@ -1641,5 +1641,71 @@ CPU=${g.cpu} MEM=${g.mem}% BAT=${g.battery}% LAT=${g.latency}ms
 </script>
   <script>(function(){function m(a){var h=a.getAttribute("href");if(!h)return;try{var u=new URL(h,document.baseURI);if(((u.protocol==="http:"||u.protocol==="https:")&&u.host!==location.host)||u.protocol==="mailto:"||u.protocol==="tel:"||u.protocol==="sms:"){a.target="_blank";a.rel="noopener noreferrer";}}catch(e){}}function s(){document.querySelectorAll("a[href]").forEach(m);}if(document.readyState!=="loading"){s();}else{document.addEventListener("DOMContentLoaded",s);}document.addEventListener("click",function(e){var a=e.target&&e.target.closest&&e.target.closest("a[href]");if(a){m(a);}},true);})();</script>
   <script type="application/json" data-clippy-inline-media-manifest="1">{"version":1,"slots":[]}</script>
+  <!-- ================================================================
+    HeyGen LiveAvatar companion panel — STANDALONE, outside #root.
+    The Room above is a compiled React 18.3.1 bundle; this panel never
+    touches it. Collapsed by default: only the small LIVE AVATAR button
+    shows until the user opens it. Companion logic is in room-heygen.js.
+    No API key, token, or secret appears anywhere in this file.
+    Seats map to avatars server-side on the minter; if the minter has no
+    avatar for a seat it falls back to its default and reports which
+    avatar was assigned in the avatar line below.
+    Proper in-tab integration (AVATARS/VOICE tab inside the React source)
+    is a documented next step for when the React source is available.
+    ================================================================ -->
+  <style>
+    #heygenDock{position:fixed;right:16px;bottom:16px;z-index:9999;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#f5f5f5;}
+    #heygenToggle{display:block;margin-left:auto;padding:8px 14px;border-radius:999px;border:1px solid rgba(255,215,0,.6);background:#111;color:#FFD700;font-size:11px;font-weight:800;letter-spacing:.12em;cursor:pointer;box-shadow:0 4px 18px rgba(0,0,0,.55);}
+    #heygenToggle:hover{background:#1c1c1c;}
+    #heygenPanel{margin-top:8px;width:320px;max-width:calc(100vw - 32px);background:#141414;border:1px solid rgba(255,215,0,.45);border-radius:14px;padding:12px;box-shadow:0 10px 32px rgba(0,0,0,.65);font-size:12px;line-height:1.45;}
+    #heygenPanel .hg-head{font-size:12px;font-weight:800;letter-spacing:.14em;color:#FFD700;}
+    #heygenPanel .hg-sub{display:block;font-size:10px;font-weight:400;letter-spacing:.02em;color:rgba(255,255,255,.55);margin-top:2px;}
+    #heygenVideo{display:block;width:100%;aspect-ratio:16/9;background:#000;border-radius:8px;margin-top:10px;object-fit:cover;}
+    #heygenPanel label{display:block;margin-top:10px;font-size:11px;font-weight:700;color:rgba(255,255,255,.8);}
+    #heygenPanel input,#heygenPanel select{width:100%;box-sizing:border-box;margin-top:4px;padding:7px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:#1e1e1e;color:#fff;font-size:12px;}
+    #heygenPanel input::placeholder{color:rgba(255,255,255,.35);}
+    #heygenPanel .hg-row{display:flex;gap:8px;margin-top:12px;}
+    #heygenPanel .hg-row button{flex:1;padding:9px 0;border-radius:999px;border:none;font-size:12px;font-weight:800;cursor:pointer;}
+    #heygenStart{background:#FFD700;color:#000;}
+    #heygenStart:disabled{background:#3a3a3a;color:#888;cursor:not-allowed;}
+    #heygenStop{background:#2a2a2a;color:#fff;border:1px solid rgba(255,255,255,.25);}
+    #heygenStop:disabled{background:#1c1c1c;color:#666;cursor:not-allowed;}
+    #heygenAvatarLine{margin-top:10px;font-size:11px;color:rgba(255,255,255,.75);}
+    #heygenStatus{margin-top:6px;padding:8px;border-radius:8px;background:#1e1e1e;font-size:11px;color:rgba(255,255,255,.85);word-break:break-word;}
+    #heygenStatus[data-kind="live"]{background:#12351c;color:#9be8a8;}
+    #heygenStatus[data-kind="warn"]{background:#3d2f00;color:#ffd75e;}
+    #heygenStatus[data-kind="error"]{background:#3d0f0f;color:#ffb3b3;}
+    #heygenPanel .hg-note{margin-top:8px;font-size:10px;color:rgba(255,255,255,.45);}
+  </style>
+  <div id="heygenDock">
+    <button id="heygenToggle" type="button" aria-expanded="false" aria-controls="heygenPanel">LIVE AVATAR</button>
+    <div id="heygenPanel" hidden>
+      <div class="hg-head">LIVE AVATAR<span class="hg-sub">HeyGen LiveAvatar &middot; streaming via minter service</span></div>
+      <video id="heygenVideo" autoplay playsinline hidden></video>
+      <audio id="heygenAudio" autoplay hidden></audio>
+      <label>Minter URL
+        <input id="heygenMinterUrl" type="url" placeholder="http://localhost:8787" autocomplete="off" spellcheck="false">
+      </label>
+      <label>Seat
+        <select id="heygenSeat">
+          <option value="freddy" selected>Freddy</option>
+          <option value="wick">Wick</option>
+          <option value="mustang">Mustang</option>
+          <option value="sally">Sally</option>
+          <option value="zodiac">Zodiac</option>
+          <option value="inarus">Inarus</option>
+          <option value="kelly">Kelly</option>
+        </select>
+      </label>
+      <div class="hg-row">
+        <button id="heygenStart" type="button">START</button>
+        <button id="heygenStop" type="button" disabled>STOP</button>
+      </div>
+      <div id="heygenAvatarLine">No avatar assigned.</div>
+      <div id="heygenStatus" role="status" aria-live="polite" data-kind="info">Idle &mdash; avatar not started. Nothing is streaming and no credits are being used.</div>
+      <div class="hg-note">Seats map to avatars on the minter. If the minter has no avatar for a seat it falls back to its default and reports which avatar was assigned above. The browser never sees an API key.</div>
+    </div>
+  </div>
+  <script src="room-heygen.js"></script>
 </body>
 </html>
