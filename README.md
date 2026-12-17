@@ -1,5 +1,16 @@
 # Rich Gang AI — Rich Gang AI Productions
 
+> **FOR SALE — $10,000 cash flat, no earnout.** The Rich Gang AI IP and
+> code are for sale: assignment of IP/copyright, the 49-character
+> cast/world/registry/artwork, transfer of this repository, and the full
+> documentation set. Inspect everything here first — then buy it here:
+> https://vertosmarket.com/project/cmwih45il009hd8cfmwv9t9tl
+> Public viewing is not a license: this repo carries no open-source
+> license and grants no rights to use, copy, or commercialise the code,
+> characters, world, or artwork. Pre-revenue, $0 sales/users, no APK or
+> device verification yet — full disclosures in the listing.
+> Contact: 33richchosen@gmail.com
+
 Local-first multi-agent character platform built for deterministic execution, offline resilience, and fast iteration.
 
 > "I wasn't meant to build a chatbot — I was meant to build thrones." — Richard Lambeth, Founder & CEO
