@@ -11,6 +11,8 @@
 > device verification yet — full disclosures in the listing.
 > Contact: 33richchosen@gmail.com
 
+Live demo — JEET WICK: https://muse.ai/s/jeet-wick-demo-xnv6xkstuxdjd1/kiRb6hHNRP7lMxIKRUdgkMvN2SY5jv4mPN8aIQK5wCA · RICH GANG: THE ROOM (18+): https://muse.ai/s/rich-gang-the-room-demo-kb6xhudxrxauxyxo/A9lFQj69_DMkAHQ6RWVci3zGCsFVhYMtJkUqEX_5YuU
+
 Local-first multi-agent character platform built for deterministic execution, offline resilience, and fast iteration.
 
 > "I wasn't meant to build a chatbot — I was meant to build thrones." — Richard Lambeth, Founder & CEO
