@@ -56,10 +56,13 @@ class LocalDataReset {
   static Future<int> clearPreferences() async {
     final prefs = await SharedPreferences.getInstance();
     final keys = prefs.getKeys().where(isLocalDataKey).toList();
+    var removed = 0;
     for (final key in keys) {
-      await prefs.remove(key);
+      // Count only removals storage actually confirmed — the
+      // Settings message reports this number as fact.
+      if (await prefs.remove(key)) removed++;
     }
-    return keys.length;
+    return removed;
   }
 
   /// Remove every stored provider credential (secure storage).

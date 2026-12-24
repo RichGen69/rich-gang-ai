@@ -44,11 +44,21 @@ class AgeAssurance {
   final String? vendorReference;
 
   /// The only authorisation decision views and send paths may use.
-  bool isAuthorised(CharacterDef character) {
+  bool isAuthorised(CharacterDef character, {DateTime? now}) {
     if (!character.ageGated) return true;
-    return vendorConfigured &&
-        state == AgeAssuranceState.verifiedAdult &&
-        (vendorId ?? '').isNotEmpty;
+    final at = verifiedAt;
+    if (!vendorConfigured ||
+        state != AgeAssuranceState.verifiedAdult ||
+        (vendorId ?? '').trim().isEmpty ||
+        (vendorReference ?? '').trim().isEmpty ||
+        at == null) {
+      return false;
+    }
+    // A verification stamped in the future (clock tampering or a
+    // hand-written record) authorises nothing. Small skew slack
+    // for honest clock drift.
+    final reference = now ?? DateTime.now();
+    return !at.isAfter(reference.add(const Duration(minutes: 5)));
   }
 
   static AgeAssuranceState _stateFromName(Object? value) {
@@ -112,8 +122,11 @@ class AgeAssurance {
     required String vendorReference,
     required DateTime verifiedAt,
   }) async {
-    if (vendorId.isEmpty || vendorReference.isEmpty) {
+    if (vendorId.trim().isEmpty || vendorReference.trim().isEmpty) {
       throw ArgumentError('vendor verification requires an id and reference');
+    }
+    if (verifiedAt.isAfter(DateTime.now().add(const Duration(minutes: 5)))) {
+      throw ArgumentError('vendor verification time is in the future');
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
@@ -121,8 +134,8 @@ class AgeAssurance {
       jsonEncode(<String, Object?>{
         'state': AgeAssuranceState.verifiedAdult.name,
         'verified_at': verifiedAt.toUtc().toIso8601String(),
-        'vendor_id': vendorId,
-        'vendor_reference': vendorReference,
+        'vendor_id': vendorId.trim(),
+        'vendor_reference': vendorReference.trim(),
       }),
     );
   }

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'secure_keys.dart';
 import 'settings.dart';
 
@@ -58,15 +59,9 @@ class OpenAiProvider {
         )
         .timeout(const Duration(seconds: 60));
     if (r.statusCode != 200) {
-      throw StateError('OpenAI HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'OpenAI HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    final decoded = jsonDecode(r.body) as Map<String, dynamic>;
-    final choices = decoded['choices'] as List<dynamic>?;
-    if (choices == null || choices.isEmpty) {
-      throw StateError('OpenAI returned no choices: ${r.body}');
-    }
-    final msg = (choices.first as Map<String, dynamic>)['message']
-        as Map<String, dynamic>;
-    return (msg['content'] as String?) ?? '';
+    return parseOpenAiChatContent(r.body, provider: 'OpenAI');
   }
 }

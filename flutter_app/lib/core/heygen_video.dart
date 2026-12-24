@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'secure_keys.dart';
 import 'settings.dart';
 
@@ -41,9 +42,21 @@ class HeyGenVideoClient {
       headers: {'X-Api-Key': key},
     ).timeout(const Duration(seconds: 30));
     if (r.statusCode != 200) {
-      throw StateError('HeyGen HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'HeyGen HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    return jsonDecode(r.body) as Map<String, dynamic>;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(r.body);
+    } on FormatException {
+      throw StateError(
+          'HeyGen returned a non-JSON body: ${providerBodyExcerpt(r.body)}');
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw StateError(
+          'HeyGen returned a non-object body: ${providerBodyExcerpt(r.body)}');
+    }
+    return decoded;
   }
 
   /// The account's avatar library (raw API document).
@@ -88,13 +101,21 @@ class HeyGenVideoClient {
         )
         .timeout(const Duration(seconds: 30));
     if (r.statusCode != 200) {
-      throw StateError('HeyGen HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'HeyGen HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    final decoded = jsonDecode(r.body) as Map<String, dynamic>;
-    final data = decoded['data'] as Map<String, dynamic>?;
-    final id = data?['video_id'];
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(r.body);
+    } on FormatException {
+      throw StateError(
+          'HeyGen returned a non-JSON body: ${providerBodyExcerpt(r.body)}');
+    }
+    final data = decoded is Map<String, dynamic> ? decoded['data'] : null;
+    final id = data is Map<String, dynamic> ? data['video_id'] : null;
     if (id is! String || id.isEmpty) {
-      throw StateError('HeyGen create returned no video_id: ${r.body}');
+      throw StateError('HeyGen create returned no video_id: '
+          '${providerBodyExcerpt(r.body)}');
     }
     return id;
   }
@@ -102,7 +123,11 @@ class HeyGenVideoClient {
   /// One status read for [videoId]: the API's `data` object verbatim
   /// (status; video_url when completed). No polling loop here.
   Future<Map<String, dynamic>> videoStatus(String videoId) async {
-    final doc = await _get('/v1/video_status.get?video_id=$videoId');
+    if (videoId.trim().isEmpty) {
+      throw StateError('no HeyGen video id to check');
+    }
+    final doc = await _get('/v1/video_status.get'
+        '?video_id=${Uri.encodeQueryComponent(videoId.trim())}');
     final data = doc['data'];
     if (data is! Map<String, dynamic>) {
       throw StateError('HeyGen status had no data object: $doc');

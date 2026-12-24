@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'secure_keys.dart';
 import 'settings.dart';
 
@@ -80,9 +81,9 @@ class NvidiaProvider {
         .timeout(const Duration(seconds: 60));
 
     if (r.statusCode == 429) {
-      final ra = r.headers['retry-after'];
-      throw NvidiaRateLimit(
-          ra == null ? null : Duration(seconds: int.tryParse(ra) ?? 60));
+      // Bounded parse: a hostile/buggy Retry-After must not park
+      // the router for years or in the past (see provider_response).
+      throw NvidiaRateLimit(parseRetryAfter(r.headers['retry-after']));
     }
     if (r.statusCode == 402 || r.statusCode == 403) {
       // 402 / account-level 403: account or key refused. See
@@ -90,17 +91,11 @@ class NvidiaProvider {
       throw NvidiaAccountBlocked(r.statusCode);
     }
     if (r.statusCode != 200) {
-      throw StateError('NVIDIA HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'NVIDIA HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    final decoded = jsonDecode(r.body) as Map<String, dynamic>;
-    final choices = decoded['choices'] as List<dynamic>?;
-    if (choices == null || choices.isEmpty) {
-      // A 200 with no choices used to crash on .first — fail
-      // cleanly so the router fails over instead.
-      throw StateError('NVIDIA returned no choices: ${r.body}');
-    }
-    final msg = (choices.first as Map<String, dynamic>)['message']
-        as Map<String, dynamic>;
-    return (msg['content'] as String?) ?? '';
+    // A malformed 200 fails as StateError so the router fails
+    // over instead of crashing on a cast.
+    return parseOpenAiChatContent(r.body, provider: 'NVIDIA');
   }
 }

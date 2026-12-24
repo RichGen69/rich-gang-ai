@@ -48,8 +48,14 @@ class AgentSelf {
   final List<String> openLoops = [];
 
   static const _commitmentCues = [
-    "i'll check", "i will check", "let me find", "i'll find",
-    "i'll look", "remind me", "i'll get back", "i'll handle",
+    "i'll check",
+    "i will check",
+    "let me find",
+    "i'll find",
+    "i'll look",
+    "remind me",
+    "i'll get back",
+    "i'll handle",
   ];
 
   void recordInteraction(DateTime at) {
@@ -77,6 +83,7 @@ class AgentSelf {
   }
 
   void adjustAffinity(String otherId, double delta) {
+    if (!delta.isFinite) return;
     affinity[otherId] =
         ((affinity[otherId] ?? 0) + delta).clamp(-1.0, 1.0).toDouble();
   }
@@ -103,8 +110,7 @@ class AgentSelf {
     if (affinity.isNotEmpty) {
       final rels = affinity.entries
           .where((e) => e.value.abs() >= 0.15)
-          .map((e) =>
-              '${namesById[e.key] ?? e.key}: '
+          .map((e) => '${namesById[e.key] ?? e.key}: '
               '${e.value > 0 ? 'warm' : 'strained'} '
               '(${e.value.toStringAsFixed(2)})')
           .join('; ');
@@ -139,24 +145,42 @@ class AgentSelf {
       };
 
   factory AgentSelf.fromJson(CharacterDef def, Map<String, dynamic> j) {
+    // Restore enforces the same caps/ranges the live add paths
+    // do: stored state must not bypass them (unbounded lists
+    // would bloat memory and every prompt block). Wrong-typed
+    // entries are skipped, not cast-crashed.
     final s = AgentSelf(def);
-    s.interactions = (j['interactions'] as num?)?.toInt() ?? 0;
-    final last = j['last_interaction_at'] as String?;
-    s.lastInteractionAt = last == null ? null : DateTime.tryParse(last);
-    s.timesSpokeInRoundtable =
-        (j['roundtable_speeches'] as num?)?.toInt() ?? 0;
+    int count(Object? v) =>
+        v is num && v.isFinite ? v.toInt().clamp(0, 1 << 31) : 0;
+    s.interactions = count(j['interactions']);
+    final last = j['last_interaction_at'];
+    s.lastInteractionAt = last is String ? DateTime.tryParse(last) : null;
+    s.timesSpokeInRoundtable = count(j['roundtable_speeches']);
     final aff = j['affinity'];
     if (aff is Map<String, dynamic>) {
-      aff.forEach((k, v) => s.affinity[k] = (v as num).toDouble());
+      aff.forEach((k, v) {
+        if (v is num && v.isFinite) {
+          s.affinity[k] = v.toDouble().clamp(-1.0, 1.0).toDouble();
+        }
+      });
     }
     final hits = j['interest_hits'];
     if (hits is Map<String, dynamic>) {
-      hits.forEach((k, v) => s.interestHits[k] = (v as num).toInt());
+      hits.forEach((k, v) {
+        if (v is num && v.isFinite) s.interestHits[k] = count(v);
+      });
     }
-    final refs = j['reflections'];
-    if (refs is List) s.reflections.addAll(refs.cast<String>());
-    final loops = j['open_loops'];
-    if (loops is List) s.openLoops.addAll(loops.cast<String>());
+    List<String> strings(Object? v, int cap) {
+      if (v is! List) return const [];
+      final all = [
+        for (final e in v)
+          if (e is String) e
+      ];
+      return all.length > cap ? all.sublist(all.length - cap) : all;
+    }
+
+    s.reflections.addAll(strings(j['reflections'], 20));
+    s.openLoops.addAll(strings(j['open_loops'], 10));
     return s;
   }
 }

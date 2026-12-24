@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'secure_keys.dart';
 
 /// Deepgram speech APIs. VERIFIED against Deepgram's docs:
@@ -35,22 +36,32 @@ class DeepgramClient {
 
   String _transcriptFrom(http.Response r) {
     if (r.statusCode != 200) {
-      throw StateError('Deepgram HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'Deepgram HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    final decoded = jsonDecode(r.body) as Map<String, dynamic>;
-    final results = decoded['results'] as Map<String, dynamic>?;
-    final channels = results?['channels'] as List<dynamic>?;
-    // .first on an EMPTY (non-null) list throws — guard both hops.
-    final channel0 = (channels != null && channels.isNotEmpty)
-        ? channels.first as Map<String, dynamic>?
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(r.body);
+    } on FormatException {
+      throw StateError(
+          'Deepgram returned a non-JSON body: ${providerBodyExcerpt(r.body)}');
+    }
+    // Every hop type-checked: a malformed 200 is a StateError,
+    // never a cast crash.
+    final results = decoded is Map<String, dynamic> ? decoded['results'] : null;
+    final channels =
+        results is Map<String, dynamic> ? results['channels'] : null;
+    final channel0 =
+        (channels is List && channels.isNotEmpty) ? channels.first : null;
+    final alternatives =
+        channel0 is Map<String, dynamic> ? channel0['alternatives'] : null;
+    final alt0 = (alternatives is List && alternatives.isNotEmpty)
+        ? alternatives.first
         : null;
-    final alternatives = channel0?['alternatives'] as List<dynamic>?;
-    final alt0 = (alternatives != null && alternatives.isNotEmpty)
-        ? alternatives.first as Map<String, dynamic>?
-        : null;
-    final transcript = alt0?['transcript'];
+    final transcript = alt0 is Map<String, dynamic> ? alt0['transcript'] : null;
     if (transcript is! String) {
-      throw StateError('Deepgram response had no transcript: ${r.body}');
+      throw StateError('Deepgram response had no transcript: '
+          '${providerBodyExcerpt(r.body)}');
     }
     return transcript;
   }
@@ -91,10 +102,14 @@ class DeepgramClient {
   /// Synthesize speech with Aura; returns the audio bytes exactly as
   /// the API produced them (playback is the caller's device concern).
   Future<Uint8List> speak(String text, {String model = ttsModel}) async {
+    if (model.trim().isEmpty) {
+      throw StateError('no Deepgram TTS model configured');
+    }
     final key = await _key();
     final r = await http
         .post(
-          Uri.parse('$_speakBase?model=$model'),
+          Uri.parse(
+              '$_speakBase?model=${Uri.encodeQueryComponent(model.trim())}'),
           headers: {
             'Authorization': 'Token $key',
             'Content-Type': 'application/json',
@@ -103,8 +118,8 @@ class DeepgramClient {
         )
         .timeout(const Duration(seconds: 60));
     if (r.statusCode != 200) {
-      throw StateError(
-          'Deepgram speak HTTP ${r.statusCode}: ${r.body}');
+      throw StateError('Deepgram speak HTTP ${r.statusCode}: '
+          '${providerBodyExcerpt(r.body)}');
     }
     return r.bodyBytes;
   }

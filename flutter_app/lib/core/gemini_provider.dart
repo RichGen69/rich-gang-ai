@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'secure_keys.dart';
 import 'settings.dart';
 
@@ -38,10 +39,17 @@ class GeminiProvider {
           'GBNF grammar via the Gemini API is not supported - '
           'grammars run on the local engine path only');
     }
-    final model = AppSettings.instance.geminiModel;
+    final model = AppSettings.instance.geminiModel.trim();
+    if (model.isEmpty) {
+      throw StateError('no Gemini model configured');
+    }
     final r = await http
         .post(
-          Uri.parse('$base/models/$model:generateContent'),
+          // Encode as ONE path segment: a model string containing
+          // '/' or '..' must not walk to a different API route
+          // with the key header attached.
+          Uri.parse(
+              '$base/models/${Uri.encodeComponent(model)}:generateContent'),
           headers: {
             'x-goog-api-key': key,
             'Content-Type': 'application/json',
@@ -58,17 +66,29 @@ class GeminiProvider {
         )
         .timeout(const Duration(seconds: 60));
     if (r.statusCode != 200) {
-      throw StateError('Gemini HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'Gemini HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    final decoded = jsonDecode(r.body) as Map<String, dynamic>;
-    final candidates = decoded['candidates'] as List<dynamic>?;
-    if (candidates == null || candidates.isEmpty) {
-      throw StateError('Gemini returned no candidates: ${r.body}');
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(r.body);
+    } on FormatException {
+      throw StateError(
+          'Gemini returned a non-JSON body: ${providerBodyExcerpt(r.body)}');
     }
-    final content =
-        (candidates.first as Map<String, dynamic>)['content']
-            as Map<String, dynamic>;
-    final parts = content['parts'] as List<dynamic>;
+    final candidates =
+        decoded is Map<String, dynamic> ? decoded['candidates'] : null;
+    if (candidates is! List || candidates.isEmpty) {
+      throw StateError(
+          'Gemini returned no candidates: ${providerBodyExcerpt(r.body)}');
+    }
+    final first = candidates.first;
+    final content = first is Map<String, dynamic> ? first['content'] : null;
+    final parts = content is Map<String, dynamic> ? content['parts'] : null;
+    if (parts is! List) {
+      throw StateError(
+          'Gemini candidate had no parts: ${providerBodyExcerpt(r.body)}');
+    }
     final texts = <String>[
       for (final p in parts)
         if (p is Map<String, dynamic> &&
@@ -77,7 +97,8 @@ class GeminiProvider {
           p['text'] as String,
     ];
     if (texts.isEmpty) {
-      throw StateError('Gemini returned no answer text: ${r.body}');
+      throw StateError(
+          'Gemini returned no answer text: ${providerBodyExcerpt(r.body)}');
     }
     return texts.join();
   }

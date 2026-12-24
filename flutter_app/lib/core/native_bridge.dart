@@ -108,20 +108,19 @@ class NativeBridge {
     _personas = _lib.lookupFunction<_PersonasC, _PersonasD>('rga_personas');
     _remember = _lib.lookupFunction<_RememberC, _RememberD>('rga_remember');
     _recall = _lib.lookupFunction<_RecallC, _RecallD>('rga_recall');
-    _witnessFacts =
-        _lib.lookupFunction<_WitnessFactsC, _WitnessFactsD>('rga_witness_facts');
-    _witnessStatement = _lib.lookupFunction<_WitnessStmtC, _WitnessStmtD>(
-        'rga_witness_statement');
+    _witnessFacts = _lib
+        .lookupFunction<_WitnessFactsC, _WitnessFactsD>('rga_witness_facts');
+    _witnessStatement = _lib
+        .lookupFunction<_WitnessStmtC, _WitnessStmtD>('rga_witness_statement');
     _dreamBroadcast =
         _lib.lookupFunction<_BroadcastC, _BroadcastD>('rga_dream_broadcast');
-    _witnesses =
-        _lib.lookupFunction<_WitnessesC, _WitnessesD>('rga_witnesses');
+    _witnesses = _lib.lookupFunction<_WitnessesC, _WitnessesD>('rga_witnesses');
     _sceneState =
         _lib.lookupFunction<_SceneStateC, _SceneStateD>('rga_scene_state');
     _affectGrammar =
         _lib.lookupFunction<_GrammarC, _GrammarD>('rga_affect_grammar');
-    _topologyState = _lib.lookupFunction<_TopologyStateC, _TopologyStateD>(
-        'rga_topology_state');
+    _topologyState = _lib
+        .lookupFunction<_TopologyStateC, _TopologyStateD>('rga_topology_state');
     _topologyReaches =
         _lib.lookupFunction<_TopologyReachesC, _TopologyReachesD>(
             'rga_topology_reaches');
@@ -137,20 +136,20 @@ class NativeBridge {
     _ringRecv = _lib.lookupFunction<_RingRecvC, _RingRecvD>('rga_ring_recv');
     _spawnState =
         _lib.lookupFunction<_SpawnStateC, _SpawnStateD>('rga_spawn_state');
-    _spawnAcquire = _lib.lookupFunction<_SpawnAcquireC, _SpawnAcquireD>(
-        'rga_spawn_acquire');
-    _spawnRelease = _lib.lookupFunction<_SpawnReleaseC, _SpawnReleaseD>(
-        'rga_spawn_release');
+    _spawnAcquire = _lib
+        .lookupFunction<_SpawnAcquireC, _SpawnAcquireD>('rga_spawn_acquire');
+    _spawnRelease = _lib
+        .lookupFunction<_SpawnReleaseC, _SpawnReleaseD>('rga_spawn_release');
     _intentState =
         _lib.lookupFunction<_IntentStateC, _IntentStateD>('rga_intent_state');
-    _intentEnqueue = _lib.lookupFunction<_IntentEnqueueC, _IntentEnqueueD>(
-        'rga_intent_enqueue');
-    _intentDequeue = _lib.lookupFunction<_IntentDequeueC, _IntentDequeueD>(
-        'rga_intent_dequeue');
-    _reclaimReport = _lib.lookupFunction<_ReclaimReportC, _ReclaimReportD>(
-        'rga_reclaim_report');
-    _reclaimDelete = _lib.lookupFunction<_ReclaimDeleteC, _ReclaimDeleteD>(
-        'rga_reclaim_delete');
+    _intentEnqueue = _lib
+        .lookupFunction<_IntentEnqueueC, _IntentEnqueueD>('rga_intent_enqueue');
+    _intentDequeue = _lib
+        .lookupFunction<_IntentDequeueC, _IntentDequeueD>('rga_intent_dequeue');
+    _reclaimReport = _lib
+        .lookupFunction<_ReclaimReportC, _ReclaimReportD>('rga_reclaim_report');
+    _reclaimDelete = _lib
+        .lookupFunction<_ReclaimDeleteC, _ReclaimDeleteD>('rga_reclaim_delete');
     _reclaimTrim =
         _lib.lookupFunction<_ReclaimTrimC, _ReclaimTrimD>('rga_reclaim_trim');
 
@@ -205,13 +204,41 @@ class NativeBridge {
   Pointer<Void>? _handle;
   bool get isUp => _handle != null && _handle!.address != 0;
 
+  /// Allocate a native UTF-8 string, rejecting embedded NULs.
+  /// A Dart string containing '\u0000' would otherwise be
+  /// silently truncated at the NUL by Rust's CStr read — data
+  /// loss / argument-smuggling across the FFI boundary (e.g. a
+  /// store key "a\u0000b" writing key "a"). Fail loudly instead.
+  static void _checkNul(String value, String argument) {
+    if (value.contains('\u0000')) {
+      throw ArgumentError(
+          '$argument must not contain NUL characters (FFI C string)');
+    }
+  }
+
+  static Pointer<Utf8> _native(String value, String argument) {
+    _checkNul(value, argument);
+    return value.toNativeUtf8();
+  }
+
+  /// Validate a Dart int bound for a Rust u32 parameter. Without
+  /// this, a negative value wraps to a huge u32 at the ABI
+  /// (recall k=-1 -> 4294967295; reclaimTrim cap=-1 -> a cap so
+  /// large the trim silently does nothing).
+  static int _u32(int value, String argument) {
+    if (value < 0 || value > 0xFFFFFFFF) {
+      throw ArgumentError('$argument must be within 0..4294967295');
+    }
+    return value;
+  }
+
   /// Static string owned by Rust - never free it.
   String get daemonVersion => _version().toDartString();
 
   /// Idempotent.
   void boot({String config = '{}'}) {
     if (isUp) return;
-    final cfg = config.toNativeUtf8();
+    final cfg = _native(config, 'config');
     try {
       _handle = _start(cfg);
     } finally {
@@ -224,8 +251,9 @@ class NativeBridge {
 
   String query(String persona, String input) {
     if (!isUp) throw StateError('daemon not booted');
-    final p = persona.toNativeUtf8();
-    final q = input.toNativeUtf8();
+    _checkNul(input, 'input');
+    final p = _native(persona, 'persona');
+    final q = _native(input, 'input');
     try {
       final r = _query(_handle!, p, q);
       if (r == nullptr) return '{"error":"null_response"}';
@@ -242,7 +270,7 @@ class NativeBridge {
 
   String sceneApply(String proposalJson) {
     if (!isUp) throw StateError('daemon not booted');
-    final j = proposalJson.toNativeUtf8();
+    final j = _native(proposalJson, 'proposalJson');
     try {
       final r = _scene(_handle!, j);
       if (r == nullptr) return '{"error":"null_response"}';
@@ -292,8 +320,9 @@ class NativeBridge {
   /// Store a memory in the local vector store. Returns the Rust JSON doc.
   String remember(String id, String text) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = id.toNativeUtf8();
-    final b = text.toNativeUtf8();
+    _checkNul(text, 'text');
+    final a = _native(id, 'id');
+    final b = _native(text, 'text');
     return _call([a, b], (_) => _remember(_handle!, a, b));
   }
 
@@ -302,9 +331,9 @@ class NativeBridge {
   /// bundled. Returns the Rust JSON doc.
   String recall(String query, {int k = 5}) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = query.toNativeUtf8();
+    final a = _native(query, 'query');
     try {
-      final r = _recall(_handle!, a, k);
+      final r = _recall(_handle!, a, _u32(k, 'k'));
       if (r == nullptr) return '{"error":"null_response"}';
       try {
         return r.toDartString();
@@ -332,15 +361,16 @@ class NativeBridge {
   /// Facts one interrogation witness knows. Returns the Rust JSON doc.
   String witnessFacts(String witness) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = witness.toNativeUtf8();
+    final a = _native(witness, 'witness');
     return _call([a], (_) => _witnessFacts(_handle!, a));
   }
 
   /// The in-play statement for one fact (lie version when permitted).
   String witnessStatement(String witness, String factId) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = witness.toNativeUtf8();
-    final b = factId.toNativeUtf8();
+    _checkNul(factId, 'factId');
+    final a = _native(witness, 'witness');
+    final b = _native(factId, 'factId');
     return _call([a, b], (_) => _witnessStatement(_handle!, a, b));
   }
 
@@ -404,8 +434,9 @@ class NativeBridge {
   /// reaches:false. Returns the Rust JSON doc.
   String topologyReaches(String from, String to) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = from.toNativeUtf8();
-    final b = to.toNativeUtf8();
+    _checkNul(to, 'to');
+    final a = _native(from, 'from');
+    final b = _native(to, 'to');
     return _call([a, b], (_) => _topologyReaches(_handle!, a, b));
   }
 
@@ -429,8 +460,9 @@ class NativeBridge {
   /// `{"ok":true,"key":...}`. Returns the Rust JSON doc.
   String storePut(String key, String value) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = key.toNativeUtf8();
-    final b = value.toNativeUtf8();
+    _checkNul(value, 'value');
+    final a = _native(key, 'key');
+    final b = _native(value, 'value');
     return _call([a, b], (_) => _storePut(_handle!, a, b));
   }
 
@@ -440,7 +472,7 @@ class NativeBridge {
   /// Returns the Rust JSON doc.
   String storeGet(String key) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = key.toNativeUtf8();
+    final a = _native(key, 'key');
     return _call([a], (_) => _storeGet(_handle!, a));
   }
 
@@ -448,7 +480,7 @@ class NativeBridge {
   /// `{"key":...,"existed":bool}`. Returns the Rust JSON doc.
   String storeDelete(String key) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = key.toNativeUtf8();
+    final a = _native(key, 'key');
     return _call([a], (_) => _storeDelete(_handle!, a));
   }
 
@@ -475,7 +507,7 @@ class NativeBridge {
   /// Returns the Rust JSON doc.
   String ringSend(String payload) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = payload.toNativeUtf8();
+    final a = _native(payload, 'payload');
     return _call([a], (_) => _ringSend(_handle!, a));
   }
 
@@ -526,7 +558,7 @@ class NativeBridge {
   /// Returns the Rust JSON doc.
   String spawnRelease(int slot) {
     if (!isUp) throw StateError('daemon not booted');
-    final r = _spawnRelease(_handle!, slot);
+    final r = _spawnRelease(_handle!, _u32(slot, 'slot'));
     if (r == nullptr) return '{"error":"null_response"}';
     try {
       return r.toDartString();
@@ -556,7 +588,7 @@ class NativeBridge {
   /// Returns the Rust JSON doc.
   String intentEnqueue(String intent) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = intent.toNativeUtf8();
+    final a = _native(intent, 'intent');
     return _call([a], (_) => _intentEnqueue(_handle!, a));
   }
 
@@ -595,7 +627,7 @@ class NativeBridge {
   /// Returns the Rust JSON doc.
   String reclaimDelete(String keysJson) {
     if (!isUp) throw StateError('daemon not booted');
-    final a = keysJson.toNativeUtf8();
+    final a = _native(keysJson, 'keysJson');
     return _call([a], (_) => _reclaimDelete(_handle!, a));
   }
 
@@ -605,7 +637,7 @@ class NativeBridge {
   /// Returns the Rust JSON doc.
   String reclaimTrim(int cap) {
     if (!isUp) throw StateError('daemon not booted');
-    final r = _reclaimTrim(_handle!, cap);
+    final r = _reclaimTrim(_handle!, _u32(cap, 'cap'));
     if (r == nullptr) return '{"error":"null_response"}';
     try {
       return r.toDartString();

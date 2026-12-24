@@ -19,7 +19,11 @@ Future<void> main() async {
   // cold open stays off under Standard — no guessing at the count.
   try {
     final prefs = await SharedPreferences.getInstance();
-    final count = (prefs.getInt('launch_count') ?? 0) + 1;
+    // Guard a corrupt/hand-edited counter: negative or absurd
+    // values restart the count instead of wrapping or sticking
+    // the cold open off/on forever.
+    final stored = prefs.getInt('launch_count') ?? 0;
+    final count = (stored < 0 || stored > 1000000) ? 1 : stored + 1;
     await prefs.setInt('launch_count', count);
     AppSettings.instance.launchCount = count;
   } catch (e) {

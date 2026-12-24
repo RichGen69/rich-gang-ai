@@ -170,8 +170,8 @@ class InferenceRouter {
       return _ollamaFallback(prompt, grammar: grammar);
     }
 
-    final cooling = _cooldownUntil != null &&
-        DateTime.now().isBefore(_cooldownUntil!);
+    final cooling =
+        _cooldownUntil != null && DateTime.now().isBefore(_cooldownUntil!);
     if (!cooling && await _probeNvidia()) {
       // RPM gate is checked BEFORE the call, per spec.
       if (!_rpm.acquire()) {
@@ -188,10 +188,17 @@ class InferenceRouter {
         _tier10?.recordCloudFailure(e);
         // Honor Retry-After, else 60 -> 120 -> 240, capped at 15 minutes.
         _rateLimitStreak++;
-        final secs = [60, 120, 240][
-            _rateLimitStreak > 3 ? 2 : _rateLimitStreak - 1];
-        _cooldownUntil = DateTime.now()
-            .add(e.retryAfter ?? Duration(seconds: secs > 900 ? 900 : secs));
+        final secs =
+            [60, 120, 240][_rateLimitStreak > 3 ? 2 : _rateLimitStreak - 1];
+        // Clamp whatever the provider parsed: cooldown is at
+        // most 15 minutes, never negative, whoever set it.
+        final requested = e.retryAfter ?? Duration(seconds: secs);
+        final bounded = requested.isNegative
+            ? Duration.zero
+            : (requested > const Duration(minutes: 15)
+                ? const Duration(minutes: 15)
+                : requested);
+        _cooldownUntil = DateTime.now().add(bounded);
         return _ollamaFallback(prompt, grammar: grammar);
       } on NvidiaAccountBlocked catch (e) {
         _tier10?.recordCloudFailure(e);

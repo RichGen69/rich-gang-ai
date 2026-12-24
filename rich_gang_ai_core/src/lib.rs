@@ -28,8 +28,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const DEFAULT_PERSONAS: [&str; 3] = ["leo", "capricorn", "aquarius"];
 
 /// Live daemon state. Owned by Rust behind an opaque FFI handle; Dart and
-/// Kotlin only ever hold the pointer. See handle.rs for the live registry
-/// that makes use-after-free / double-free impossible.
+/// Kotlin only ever hold the handle id. See handle.rs for the registry
+/// (never-reused ids + Arc clones) that makes use-after-free, double-free
+/// and stale-handle resurrection impossible.
 pub struct Daemon {
     config: serde_json::Value,
     personas: Vec<String>,
@@ -58,9 +59,18 @@ pub struct Daemon {
     memory: Mutex<vector::InMemoryVectorStore>,
     /// Most recent remembered texts, newest last, capped at 50.
     recent: Mutex<Vec<String>>,
-    /// Text-only dream broadcasts produced so far, in order.
+    /// Most recent text-only dream broadcasts, newest last, capped
+    /// at MAX_RETAINED_BROADCASTS like `recent` — a daemon ticking
+    /// every 15 minutes for months must not grow without bound.
     broadcasts: Mutex<Vec<String>>,
 }
+
+/// Retained dream broadcasts (mirrors the `recent` cap of 50).
+pub const MAX_RETAINED_BROADCASTS: usize = 50;
+/// Hard ceiling for a config-supplied intent queue capacity: a
+/// typo'd or hostile config must not turn the bounded queue into
+/// an unbounded one. The default remains 64.
+pub const MAX_INTENT_QUEUE_CAPACITY: usize = 100_000;
 
 impl Daemon {
     pub fn new(config_json: &str) -> Result<Self, String> {
@@ -70,17 +80,48 @@ impl Daemon {
             serde_json::from_str(config_json)
                 .map_err(|e| format!("invalid_config_json: {e}"))?
         };
+        // A config that is valid JSON but not an object (array,
+        // string, number) used to fall through every `.get` and
+        // silently boot with defaults — a malformed shipped config
+        // must fail loudly, not become a different daemon.
+        if !config.is_object() {
+            return Err("invalid_config_json: top level must be an object".to_string());
+        }
 
-        let personas: Vec<String> = config
-            .get("personas")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(|s| s.to_lowercase()))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|v: &Vec<String>| !v.is_empty())
-            .unwrap_or_else(|| DEFAULT_PERSONAS.iter().map(|s| s.to_string()).collect());
+        // Present-but-malformed personas likewise fail loudly;
+        // only an ABSENT key gets the default roster. Entries are
+        // trimmed, lowercased, de-duplicated (order preserved),
+        // and empty entries are rejected rather than stored as a
+        // persona named "".
+        let personas: Vec<String> = match config.get("personas") {
+            None => DEFAULT_PERSONAS.iter().map(|s| s.to_string()).collect(),
+            Some(v) => {
+                let arr = v.as_array().ok_or_else(|| {
+                    "invalid personas: must be an array of strings".to_string()
+                })?;
+                let mut out: Vec<String> = Vec::new();
+                for entry in arr {
+                    let name = entry
+                        .as_str()
+                        .map(|s| s.trim().to_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            "invalid personas: entries must be non-empty strings"
+                                .to_string()
+                        })?;
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+                if out.is_empty() {
+                    return Err(
+                        "invalid personas: array must name at least one persona"
+                            .to_string(),
+                    );
+                }
+                out
+            }
+        };
 
         // Scene data is config-only (Richard's decision, 2026-10-21:
         // he supplies his own scene; no built-in invented scene). No
@@ -115,10 +156,15 @@ impl Daemon {
         // zero is an explicit daemon-start error, not a silent queue
         // that can never accept anything.
         let intent_capacity = match config.get("intent_queue_capacity") {
-            Some(v) => v.as_u64().map(|n| n as usize).ok_or_else(|| {
-                "invalid intent_queue_capacity: must be a positive integer"
-                    .to_string()
-            })?,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| *n <= MAX_INTENT_QUEUE_CAPACITY)
+                .ok_or_else(|| {
+                    format!(
+                        "invalid intent_queue_capacity: must be a positive integer <= {MAX_INTENT_QUEUE_CAPACITY}"
+                    )
+                })?,
             None => 64,
         };
         let intents = intent_queue::IntentQueue::new(intent_capacity)?;
@@ -270,11 +316,69 @@ impl Daemon {
             )
         };
         drop(recent);
-        self.broadcasts.lock().push(text.clone());
+        let mut broadcasts = self.broadcasts.lock();
+        broadcasts.push(text.clone());
+        if broadcasts.len() > MAX_RETAINED_BROADCASTS {
+            let excess = broadcasts.len() - MAX_RETAINED_BROADCASTS;
+            broadcasts.drain(0..excess);
+        }
         (tick, text)
     }
 
     pub fn broadcasts(&self) -> Vec<String> {
         self.broadcasts.lock().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_object_config_fails_loudly_not_defaults() {
+        for bad in ["[]", "\"personas\"", "42", "null", "true"] {
+            assert!(Daemon::new(bad).is_err(), "config {bad} must be rejected");
+        }
+        assert!(Daemon::new("{}").is_ok());
+        assert!(Daemon::new("").is_ok());
+    }
+
+    #[test]
+    fn malformed_personas_fail_and_duplicates_collapse() {
+        assert!(Daemon::new(r#"{"personas":"leo"}"#).is_err());
+        assert!(Daemon::new(r#"{"personas":[]}"#).is_err());
+        assert!(Daemon::new(r#"{"personas":["leo",7]}"#).is_err());
+        assert!(Daemon::new(r#"{"personas":["  "]}"#).is_err());
+        let d = Daemon::new(r#"{"personas":[" Leo ","leo","DANNY"]}"#).unwrap();
+        assert_eq!(d.personas(), ["leo", "danny"]);
+    }
+
+    #[test]
+    fn intent_capacity_above_ceiling_is_rejected() {
+        let cfg = format!(
+            "{{\"intent_queue_capacity\":{}}}",
+            MAX_INTENT_QUEUE_CAPACITY + 1
+        );
+        assert!(Daemon::new(&cfg).is_err());
+        let cfg = format!(
+            "{{\"intent_queue_capacity\":{}}}",
+            MAX_INTENT_QUEUE_CAPACITY
+        );
+        assert!(Daemon::new(&cfg).is_ok());
+    }
+
+    #[test]
+    fn broadcasts_are_capped_for_endurance() {
+        let d = Daemon::new("{}").unwrap();
+        for _ in 0..(MAX_RETAINED_BROADCASTS + 25) {
+            d.dream_broadcast();
+        }
+        let kept = d.broadcasts();
+        assert_eq!(kept.len(), MAX_RETAINED_BROADCASTS);
+        // Newest survives, oldest rolled off.
+        assert!(kept.last().unwrap().contains(&format!(
+            "Dream cycle {}",
+            MAX_RETAINED_BROADCASTS + 25
+        )));
     }
 }

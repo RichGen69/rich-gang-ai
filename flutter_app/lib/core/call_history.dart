@@ -104,10 +104,14 @@ class CallRecord {
     if (started == null) return null;
     DateTime? ended;
     final endedRaw = raw['endedAt'];
-    if (endedRaw is String) {
+    if (endedRaw != null) {
+      // A present-but-wrong-typed endedAt is malformed, not an
+      // ongoing call.
+      if (endedRaw is! String) return null;
       ended = DateTime.tryParse(endedRaw);
-      if (ended == null) return null;
+      if (ended == null || ended.isBefore(started)) return null;
     }
+    if (id.isEmpty || agentId.isEmpty) return null;
     final linesRaw = raw['lines'];
     if (linesRaw is! List) return null;
     final lines = <CallLine>[];
@@ -121,13 +125,23 @@ class CallRecord {
       agentId: agentId,
       startedAt: started,
       endedAt: ended,
-      lines: lines,
+      lines: List<CallLine>.unmodifiable(lines),
     );
   }
 }
 
 class CallHistory {
-  CallHistory({this.maxCalls = 200, this.maxLinesPerCall = 2000});
+  CallHistory({this.maxCalls = 200, this.maxLinesPerCall = 2000}) {
+    if (maxCalls < 1 || maxLinesPerCall < 1) {
+      throw ArgumentError('maxCalls/maxLinesPerCall must be at least 1');
+    }
+  }
+
+  /// Monotonic suffix so two calls for the same agent starting
+  /// in the same millisecond still get distinct ids (the old
+  /// agent+timestamp id collided, and addLine/endCall then
+  /// addressed whichever record came first).
+  int _seq = 0;
 
   static const storageKey = 'call_history_v1';
 
@@ -152,18 +166,42 @@ class CallHistory {
     try {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(storageKey);
-      if (raw == null) return;
+      if (raw == null) {
+        _calls.clear();
+        return;
+      }
       final decoded = jsonDecode(raw);
-      if (decoded is! List) return;
+      if (decoded is! List) {
+        _calls.clear();
+        return;
+      }
       final restored = <CallRecord>[];
+      final seenIds = <String>{};
       for (final item in decoded) {
         final record = CallRecord.fromJson(item);
-        if (record == null) return; // Malformed: empty, never partial.
-        restored.add(record);
+        if (record == null || !seenIds.add(record.id)) {
+          // Malformed/duplicate: empty, never partial — and
+          // actually cleared, not left serving stale calls.
+          _calls.clear();
+          return;
+        }
+        // Enforce caps on load too (lowered cap / edited store):
+        // keep the newest lines, roll off oldest calls below.
+        final lines = record.lines.length > maxLinesPerCall
+            ? record.lines.sublist(record.lines.length - maxLinesPerCall)
+            : record.lines;
+        restored.add(CallRecord(
+          id: record.id,
+          agentId: record.agentId,
+          startedAt: record.startedAt,
+          endedAt: record.endedAt,
+          lines: List<CallLine>.unmodifiable(lines),
+        ));
       }
       _calls
         ..clear()
         ..addAll(restored);
+      _enforceCaps();
     } catch (_) {
       _calls.clear();
     }
@@ -192,13 +230,19 @@ class CallHistory {
   /// the start timestamp — unique per call in practice, and
   /// readable in the stored JSON.
   Future<String> startCall(String agentId, {DateTime? at}) async {
+    if (agentId.trim().isEmpty) {
+      throw ArgumentError('agentId must not be empty');
+    }
     final started = at ?? DateTime.now();
-    final id = 'call_${agentId}_${started.millisecondsSinceEpoch}';
+    var id = 'call_${agentId}_${started.millisecondsSinceEpoch}_${_seq++}';
+    while (byId(id) != null) {
+      id = 'call_${agentId}_${started.millisecondsSinceEpoch}_${_seq++}';
+    }
     _calls.add(CallRecord(
       id: id,
       agentId: agentId,
       startedAt: started,
-      lines: [],
+      lines: const [],
     ));
     _enforceCaps();
     await _save();
@@ -219,11 +263,14 @@ class CallHistory {
     final index = _calls.indexWhere((c) => c.id == callId);
     if (index == -1) return false;
     final call = _calls[index];
-    final lines = [...call.lines, CallLine(
-      speaker: speaker,
-      text: text,
-      at: at ?? DateTime.now(),
-    )];
+    final lines = [
+      ...call.lines,
+      CallLine(
+        speaker: speaker,
+        text: text,
+        at: at ?? DateTime.now(),
+      )
+    ];
     while (lines.length > maxLinesPerCall) {
       lines.removeAt(0);
     }
@@ -232,7 +279,7 @@ class CallHistory {
       agentId: call.agentId,
       startedAt: call.startedAt,
       endedAt: call.endedAt,
-      lines: lines,
+      lines: List<CallLine>.unmodifiable(lines),
     );
     await _save();
     return true;
@@ -246,11 +293,15 @@ class CallHistory {
     if (index == -1) return false;
     final call = _calls[index];
     if (call.endedAt != null) return false;
+    final ended = at ?? DateTime.now();
     _calls[index] = CallRecord(
       id: call.id,
       agentId: call.agentId,
       startedAt: call.startedAt,
-      endedAt: at ?? DateTime.now(),
+      // Clock-skew guard: an end before the start (device clock
+      // moved backwards mid-call) clamps to the start instead of
+      // recording a negative duration.
+      endedAt: ended.isBefore(call.startedAt) ? call.startedAt : ended,
       lines: call.lines,
     );
     await _save();

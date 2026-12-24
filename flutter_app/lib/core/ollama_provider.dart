@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'settings.dart';
 
 /// Ollama, OpenAI-compatible endpoint. VERIFIED: GET /v1/models and
@@ -7,11 +8,32 @@ import 'settings.dart';
 /// Default base http://127.0.0.1:11434/v1 is the PHONE itself on Android,
 /// not the dev machine - set the laptop IP or run Ollama in Termux.
 class OllamaProvider {
-  String get base {
-    var b = AppSettings.instance.ollamaBaseUrl.trim();
-    if (b.endsWith('/')) b = b.substring(0, b.length - 1);
+  /// The user-configured base URL, validated. The prompt is POSTed
+  /// to whatever this names, so it must be a plain http(s) origin
+  /// (+ optional path): no embedded credentials (they would leak
+  /// into logs/errors), no query/fragment (path-injection into
+  /// the appended /models and /chat/completions). Cleartext http
+  /// stays allowed for loopback/LAN Ollama — that is the point of
+  /// a local provider — and Android's network security config
+  /// already restricts cleartext to loopback/emulator hosts.
+  static String validatedBase(String raw) {
+    var b = raw.trim();
+    while (b.endsWith('/')) {
+      b = b.substring(0, b.length - 1);
+    }
+    final uri = Uri.tryParse(b);
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasQuery ||
+        uri.hasFragment) {
+      throw StateError('Ollama base URL is not a valid http(s) URL: $raw');
+    }
     return b;
   }
+
+  String get base => validatedBase(AppSettings.instance.ollamaBaseUrl);
 
   Future<bool> probe() async {
     try {
@@ -49,15 +71,9 @@ class OllamaProvider {
         )
         .timeout(const Duration(seconds: 120));
     if (r.statusCode != 200) {
-      throw StateError('Ollama HTTP ${r.statusCode}: ${r.body}');
+      throw StateError(
+          'Ollama HTTP ${r.statusCode}: ${providerBodyExcerpt(r.body)}');
     }
-    final decoded = jsonDecode(r.body) as Map<String, dynamic>;
-    final choices = decoded['choices'] as List<dynamic>?;
-    if (choices == null || choices.isEmpty) {
-      throw StateError('Ollama returned no choices: ${r.body}');
-    }
-    final msg = (choices.first as Map<String, dynamic>)['message']
-        as Map<String, dynamic>;
-    return (msg['content'] as String?) ?? '';
+    return parseOpenAiChatContent(r.body, provider: 'Ollama');
   }
 }

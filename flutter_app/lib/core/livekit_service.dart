@@ -18,20 +18,41 @@ typedef LiveKitTokenFetcher = Future<String> Function({
   required String identity,
 });
 
+/// A token endpoint must be https (the response is a credential)
+/// — except plain http to loopback for local development, the
+/// same cleartext boundary Android's network config draws.
+bool isAcceptableLiveKitTokenEndpoint(Uri endpoint) {
+  if (endpoint.host.isEmpty || endpoint.userInfo.isNotEmpty) {
+    return false;
+  }
+  if (endpoint.scheme == 'https') return true;
+  return endpoint.scheme == 'http' &&
+      (endpoint.host == '127.0.0.1' ||
+          endpoint.host == 'localhost' ||
+          endpoint.host == '10.0.2.2');
+}
+
 Future<String> fetchServerMintedLiveKitToken({
   required Uri endpoint,
   required String roomName,
   required String identity,
   http.Client? client,
 }) async {
+  if (!isAcceptableLiveKitTokenEndpoint(endpoint)) {
+    throw StateError(
+        'LiveKit token endpoint must be https (or http loopback): $endpoint');
+  }
   final ownClient = client == null;
   final c = client ?? http.Client();
   try {
-    final response = await c.post(
-      endpoint,
-      headers: const {'content-type': 'application/json'},
-      body: jsonEncode({'room': roomName, 'identity': identity}),
-    );
+    // Bounded: a hung endpoint must not hang connect() forever.
+    final response = await c
+        .post(
+          endpoint,
+          headers: const {'content-type': 'application/json'},
+          body: jsonEncode({'room': roomName, 'identity': identity}),
+        )
+        .timeout(const Duration(seconds: 15));
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw StateError(
           'LiveKit token endpoint returned HTTP ${response.statusCode}');
@@ -71,6 +92,17 @@ String mintLiveKitToken({
   required String room,
   Duration ttl = const Duration(hours: 6),
 }) {
+  if (apiKey.isEmpty || apiSecret.isEmpty) {
+    throw ArgumentError('LiveKit apiKey/apiSecret must not be empty');
+  }
+  if (identity.trim().isEmpty || room.trim().isEmpty) {
+    throw ArgumentError('LiveKit identity/room must not be empty');
+  }
+  // A non-positive ttl mints an already-expired token; an absurd
+  // one is a long-lived credential nobody asked for. Bound both.
+  if (ttl <= Duration.zero || ttl > const Duration(hours: 24)) {
+    throw ArgumentError('LiveKit token ttl must be within (0, 24h]');
+  }
   String b64url(List<int> bytes) => base64Url.encode(bytes).replaceAll('=', '');
   final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
   final header =
@@ -115,6 +147,7 @@ class LiveKitService {
   final LiveKitTokenFetcher? _tokenFetcher;
   Room? _room;
   EventsListener<RoomEvent>? _listener;
+  bool _connecting = false;
 
   bool get isConnected => _room != null;
 
@@ -136,9 +169,9 @@ class LiveKitService {
     final endpointRaw = AppSettings.instance.liveKitTokenEndpoint.trim();
     if (endpointRaw.isNotEmpty) {
       final endpoint = Uri.tryParse(endpointRaw);
-      if (endpoint == null || !endpoint.hasScheme) {
-        throw StateError(
-            'LiveKit token endpoint is not a valid URL: $endpointRaw');
+      if (endpoint == null || !isAcceptableLiveKitTokenEndpoint(endpoint)) {
+        throw StateError('LiveKit token endpoint must be an https URL '
+            '(or http loopback): $endpointRaw');
       }
       final fetcher = _tokenFetcher ??
           ((
@@ -184,26 +217,47 @@ class LiveKitService {
       throw StateError(
           'Crew Link is off - enable it in Settings to join a room');
     }
-    if (s.liveKitUrl.trim().isEmpty) {
-      throw StateError('no LiveKit project URL set in Settings');
+    final url = Uri.tryParse(s.liveKitUrl.trim());
+    if (url == null ||
+        (url.scheme != 'wss' && url.scheme != 'ws') ||
+        url.host.isEmpty) {
+      throw StateError(
+          'LiveKit project URL must be a ws(s):// URL set in Settings');
     }
-    await disconnect();
-    final token = await obtainToken(roomName: roomName, identity: identity);
-    final room = Room(
-      roomOptions: const RoomOptions(
-        adaptiveStream: true,
-        dynacast: true,
-      ),
-    );
-    _room = room;
-    if (onEvent != null) {
-      _listener = room.createListener();
-      _listener!.on<RoomEvent>((e) => onEvent(e));
+    // One connect at a time: two interleaved connects used to
+    // race disconnect/assign and could leak a room+listener or
+    // leave isConnected true for a room that never connected.
+    if (_connecting) {
+      throw StateError('LiveKit connect already in progress');
     }
-    await room.connect(s.liveKitUrl.trim(), token);
-    // Voice-first: publish the microphone. Camera stays off unless
-    // a caller explicitly enables it — Crew Link is a voice link.
-    await room.localParticipant?.setMicrophoneEnabled(true);
+    _connecting = true;
+    try {
+      await disconnect();
+      final token = await obtainToken(roomName: roomName, identity: identity);
+      final room = Room(
+        roomOptions: const RoomOptions(
+          adaptiveStream: true,
+          dynacast: true,
+        ),
+      );
+      _room = room;
+      if (onEvent != null) {
+        _listener = room.createListener();
+        _listener!.on<RoomEvent>((e) => onEvent(e));
+      }
+      await room.connect(s.liveKitUrl.trim(), token);
+      // Voice-first: publish the microphone. Camera stays off
+      // unless a caller explicitly enables it — Crew Link is a
+      // voice link.
+      await room.localParticipant?.setMicrophoneEnabled(true);
+    } catch (_) {
+      // A failed connect/mic-enable must not leave a half-open
+      // room behind with isConnected claiming otherwise.
+      await disconnect();
+      rethrow;
+    } finally {
+      _connecting = false;
+    }
   }
 
   Future<void> disconnect() async {

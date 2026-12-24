@@ -48,8 +48,15 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun startDreamService() {
-        val svc = Intent(this, DreamCycleService::class.java)
-        ContextCompat.startForegroundService(this, svc)
+        // Background FGS restrictions (API 31+) can throw here;
+        // that must degrade visibly, never crash onCreate. The
+        // boot worker path and the next app open re-arm it.
+        try {
+            val svc = Intent(this, DreamCycleService::class.java)
+            ContextCompat.startForegroundService(this, svc)
+        } catch (t: Throwable) {
+            Log.e(TAG, "DreamCycleService start failed", t)
+        }
     }
 
     companion object {

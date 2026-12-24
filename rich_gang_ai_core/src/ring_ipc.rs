@@ -109,6 +109,11 @@ fn record_crc(len_bytes: &[u8; 4], payload: &[u8]) -> u32 {
     crc32_update(crc, payload) ^ 0xFFFF_FFFF
 }
 
+/// Hard ceiling for the ring data area (64 MiB). The ring carries
+/// small IPC messages; anything larger is a config error, not a
+/// workload this build has.
+pub const MAX_RING_CAPACITY: u64 = 64 * 1024 * 1024;
+
 fn err(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
 }
@@ -161,6 +166,11 @@ impl Ring {
         if !capacity.is_power_of_two() || capacity < 64 {
             return Err(err("ring_capacity_not_power_of_two"));
         }
+        // Ceiling: a typo'd/hostile capacity must not ask the OS
+        // for a multi-gigabyte file+mapping at daemon start.
+        if capacity > MAX_RING_CAPACITY {
+            return Err(err("ring_capacity_too_large"));
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -199,7 +209,16 @@ impl Ring {
             return Err(err("ring_bad_magic"));
         }
         let capacity = load_u64(&map, OFF_CAP);
-        if capacity == 0 || (HEADER as u64) + capacity != len {
+        // Validate the header capacity exactly as create() would:
+        // a corrupt/foreign file must not smuggle in a non-power-
+        // of-two or oversized capacity the record math never
+        // agreed to. checked_add: capacity near u64::MAX must be
+        // a mismatch, not a wrapped equality.
+        if capacity < 64
+            || !capacity.is_power_of_two()
+            || capacity > MAX_RING_CAPACITY
+            || (HEADER as u64).checked_add(capacity) != Some(len)
+        {
             return Err(err("ring_capacity_mismatch"));
         }
         Ok(Self {
@@ -234,6 +253,12 @@ impl Ring {
     pub fn pending_counts(&self) -> (u64, u64) {
         let head = self.head();
         let mut tail = self.tail();
+        // Corrupt counters (head behind tail, or more pending
+        // than the ring can hold): report the raw span clamped
+        // to capacity and count no messages — never underflow.
+        if head < tail || head - tail > self.capacity {
+            return (self.capacity, 0);
+        }
         let mut msgs: u64 = 0;
         while tail < head {
             let pos = tail % self.capacity;
@@ -269,7 +294,7 @@ impl Ring {
             msgs += 1;
             tail += total;
         }
-        (head - self.tail(), msgs)
+        (head.saturating_sub(self.tail()), msgs)
     }
 
     /// Producer only. Full = explicit `ring_full`, nothing written.
@@ -286,6 +311,9 @@ impl Ring {
         loop {
             let head = self.head();
             let tail = self.tail();
+            if head < tail || head - tail > self.capacity {
+                return Err(corrupt_err(tail));
+            }
             let used = head - tail;
             let pos = head % self.capacity;
             let tailroom = self.capacity - pos;
@@ -338,6 +366,9 @@ impl Ring {
         }
         let head = self.head();
         let tail = self.tail();
+        if head < tail || head - tail > self.capacity {
+            return Err(corrupt_err(tail));
+        }
         if head == tail {
             return Ok(None);
         }
@@ -445,12 +476,22 @@ impl RingIpc {
     /// invalid capacity, or an unopenable path, is an explicit error
     /// and fails daemon start — capacity is never defaulted.
     pub fn from_config(config: &serde_json::Value) -> Result<Self, String> {
-        let path = match config.get("ring_path").and_then(|v| v.as_str()) {
-            Some(p) if !p.trim().is_empty() => p,
-            _ => return Ok(Self::disabled()),
+        let path = match config.get("ring_path") {
+            None => return Ok(Self::disabled()),
+            Some(v) => match v.as_str() {
+                Some(p) if !p.trim().is_empty() => p,
+                // Present but malformed: explicit error, never a
+                // silently disabled ring the config asked for.
+                _ => {
+                    return Err(
+                        "ring_config_invalid: \"ring_path\" must be a non-empty string when set"
+                            .to_string(),
+                    )
+                }
+            },
         };
         let capacity = match config.get("ring_capacity").and_then(|v| v.as_u64()) {
-            Some(c) if c >= 64 && c.is_power_of_two() => c,
+            Some(c) if c >= 64 && c.is_power_of_two() && c <= MAX_RING_CAPACITY => c,
             _ => {
                 return Err(
                     "ring_config_invalid: \"ring_capacity\" must be a power-of-two integer >= 64 when \"ring_path\" is set"
@@ -781,5 +822,35 @@ mod tests {
         r.send(b"cfg").unwrap();
         assert_eq!(r.recv().unwrap(), Some(b"cfg".to_vec()));
         std::fs::remove_file(p).ok();
+    }
+    #[test]
+    fn head_behind_tail_is_corrupt_never_underflow() {
+        let (mut prod, mut cons, p) = pair("headtail", 256);
+        prod.send(b"hello").unwrap();
+        // Corrupt the header: tail far ahead of head.
+        poke(&p, OFF_TAIL as u64, &10_000u64.to_le_bytes());
+        assert!(cons.recv().is_err(), "recv must report corruption");
+        assert!(prod.send(b"more").is_err(), "send must report corruption");
+        let (bytes, msgs) = cons.pending_counts();
+        assert_eq!(msgs, 0);
+        assert!(bytes <= 256);
+        std::fs::remove_file(p).ok();
+    }
+
+    #[test]
+    fn oversized_and_malformed_ring_config_is_rejected() {
+        let err = RingIpc::from_config(&serde_json::json!({
+            "ring_path": "/tmp/x.bin",
+            "ring_capacity": MAX_RING_CAPACITY * 2,
+        }))
+        .err()
+        .expect("oversized capacity must error");
+        assert!(err.contains("ring_config_invalid"), "got: {err}");
+        // Present but wrong-typed ring_path: error, not disabled.
+        let err = RingIpc::from_config(&serde_json::json!({ "ring_path": 42 }))
+            .err()
+            .expect("wrong-typed ring_path must error");
+        assert!(err.contains("ring_config_invalid"), "got: {err}");
+        assert!(Ring::create(tp("huge"), MAX_RING_CAPACITY * 2).is_err());
     }
 }

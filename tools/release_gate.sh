@@ -42,6 +42,22 @@ else
   else
     bad "STALE staged .so: staged=$S1 built=$S2 — rebuild + restage before proceeding"
   fi
+  # Byte-equality alone has a blind spot (found 2026-12-24 audit):
+  # if the aarch64 rebuild FAILS, staged and built are still equal
+  # to each other — both are the OLD binary — and the gate passed
+  # over changed Rust source. So also require the release build
+  # to be newer than every Rust source/manifest that feeds it.
+  # (A fresh git checkout can make sources look newer than a
+  # legitimately built .so; that fails closed and a rebuild +
+  # restage clears it — the safe direction for a release gate.)
+  NEWER=$(find "$ROOT/rich_gang_ai_core/src" "$ROOT/rich_gang_ai_core/build.rs" \
+               "$ROOT/rich_gang_ai_core/Cargo.toml" "$ROOT/rich_gang_ai_core/Cargo.lock" \
+               -newer "$BUILT" -print 2>/dev/null | head -5)
+  if [ -n "$NEWER" ]; then
+    bad "Rust source newer than the aarch64 release build — rebuild + restage: $NEWER"
+  else
+    note "OK source-freshness: no Rust source newer than the release build"
+  fi
 fi
 
 if [ -f "$STAGED" ]; then

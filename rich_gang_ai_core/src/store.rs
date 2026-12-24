@@ -49,11 +49,20 @@ impl SqlStore {
     }
 
     /// Build from the daemon config: "store_path" (non-empty string)
-    /// -> file store; anything else -> in-memory session store.
+    /// -> file store; ABSENT -> in-memory session store. A present
+    /// but malformed value (wrong type, empty) is an explicit
+    /// error: silently degrading to session storage would fake
+    /// the durability the config asked for.
     pub fn from_config(config: &serde_json::Value) -> Result<Self, String> {
-        match config.get("store_path").and_then(|v| v.as_str()) {
-            Some(path) if !path.trim().is_empty() => Self::open_file(path),
-            _ => Self::open_memory(),
+        match config.get("store_path") {
+            None => Self::open_memory(),
+            Some(v) => match v.as_str() {
+                Some(path) if !path.trim().is_empty() => Self::open_file(path),
+                _ => Err(
+                    "store_config_invalid: \"store_path\" must be a non-empty string when set"
+                        .to_string(),
+                ),
+            },
         }
     }
 
@@ -137,7 +146,7 @@ impl SqlStore {
             .lock()
             .query_row("SELECT COUNT(*) FROM kv", [], |r| r.get(0))
             .map_err(|e| format!("store_count_failed: {e}"))?;
-        Ok(n as usize)
+        usize::try_from(n).map_err(|_| "store_count_failed: negative count".to_string())
     }
 
     /// Keys in insertion-stable order (rowid order).
@@ -252,6 +261,20 @@ mod tests {
         .err()
         .expect("unopenable path must error");
         assert!(err.contains("store_open_failed"), "got: {err}");
+    }
+
+    #[test]
+    fn malformed_store_path_is_explicit_error_not_memory() {
+        for bad in [
+            serde_json::json!({ "store_path": 42 }),
+            serde_json::json!({ "store_path": "" }),
+            serde_json::json!({ "store_path": null }),
+        ] {
+            let err = SqlStore::from_config(&bad)
+                .err()
+                .expect("malformed store_path must error");
+            assert!(err.contains("store_config_invalid"), "got: {err}");
+        }
     }
 
     #[test]

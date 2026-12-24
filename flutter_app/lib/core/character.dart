@@ -415,7 +415,18 @@ class CharacterRegistry {
         .cast<Map<String, dynamic>>()
         .map(CharacterDef.fromJson)
         .toList();
-    return CharacterRegistry({for (final c in list) c.id: c});
+    final byId = <String, CharacterDef>{};
+    for (final c in list) {
+      // A duplicate/empty id is an authoring bug in the roster:
+      // fail the parse (load() then shows the honest empty
+      // registry) instead of silently overwriting a character.
+      if (c.id.trim().isEmpty || byId.containsKey(c.id)) {
+        throw FormatException(
+            'characters.json: duplicate or empty character id "${c.id}"');
+      }
+      byId[c.id] = c;
+    }
+    return CharacterRegistry(byId);
   }
 
   bool get isEmpty => _byId.isEmpty;

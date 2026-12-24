@@ -81,7 +81,9 @@ class LiveAvatarToken {
     if (data == null) return null;
     final sid = data['session_id'];
     final tok = data['session_token'];
-    if (sid is! String || tok is! String || tok.isEmpty) return null;
+    if (sid is! String || sid.isEmpty || tok is! String || tok.isEmpty) {
+      return null;
+    }
     return LiveAvatarToken(sessionId: sid, sessionToken: tok);
   }
 }
@@ -106,7 +108,14 @@ class LiveAvatarSessionData {
     final sid = data['session_id'];
     final url = data['livekit_url'];
     final tok = data['livekit_client_token'];
-    if (sid is! String || url is! String || tok is! String) return null;
+    if (sid is! String ||
+        sid.isEmpty ||
+        url is! String ||
+        url.isEmpty ||
+        tok is! String ||
+        tok.isEmpty) {
+      return null;
+    }
     final ws = data['ws_url'];
     return LiveAvatarSessionData(
       sessionId: sid,
@@ -147,12 +156,21 @@ class LiveAvatarTranscriptLine {
     final absolute = raw['absolute_timestamp'];
     final relative = raw['relative_timestamp'];
     DateTime at;
-    if (absolute is int && absolute >= 1000000000000) {
+    // Upper bounds too: a hostile/huge timestamp must not throw
+    // RangeError out of fromMillisecondsSinceEpoch or overflow
+    // the *1000. Plausible epoch window: 2001..2100.
+    if (absolute is int &&
+        absolute >= 1000000000000 &&
+        absolute <= 4102444800000) {
       at = DateTime.fromMillisecondsSinceEpoch(absolute, isUtc: true);
-    } else if (absolute is int && absolute >= 1000000000) {
-      at = DateTime.fromMillisecondsSinceEpoch(absolute * 1000,
-          isUtc: true);
-    } else if (relative is int && sessionStartedAt != null) {
+    } else if (absolute is int &&
+        absolute >= 1000000000 &&
+        absolute <= 4102444800) {
+      at = DateTime.fromMillisecondsSinceEpoch(absolute * 1000, isUtc: true);
+    } else if (relative is int &&
+        relative >= 0 &&
+        relative <= 86400000 &&
+        sessionStartedAt != null) {
       // Relative value, units unstated: seconds for plausible
       // in-call offsets, milliseconds above that range.
       at = relative < 10000000
@@ -230,7 +248,15 @@ class LiveAvatarService {
     required String openingText,
   }) async {
     final key = await _requireKey();
-    final trimmedName = name.length > 64 ? name.substring(0, 64) : name;
+    // Cap at 64 code units without splitting a surrogate pair
+    // (a lone surrogate is not valid text to send as JSON).
+    var trimmedName = name;
+    if (trimmedName.length > 64) {
+      var cut = 64;
+      final unit = trimmedName.codeUnitAt(cut - 1);
+      if (unit >= 0xD800 && unit <= 0xDBFF) cut--;
+      trimmedName = trimmedName.substring(0, cut);
+    }
     final r = await _client
         .post(
           Uri.parse('$baseUrl/contexts'),
@@ -288,15 +314,13 @@ class LiveAvatarService {
 
   /// Start the session a token was minted for (Bearer auth).
   Future<LiveAvatarSessionData> startSession(String sessionToken) async {
-    final r = await _client
-        .post(
-          Uri.parse('$baseUrl/sessions/start'),
-          headers: {
-            'Authorization': 'Bearer $sessionToken',
-            'Content-Type': 'application/json',
-          },
-        )
-        .timeout(const Duration(seconds: 30));
+    final r = await _client.post(
+      Uri.parse('$baseUrl/sessions/start'),
+      headers: {
+        'Authorization': 'Bearer $sessionToken',
+        'Content-Type': 'application/json',
+      },
+    ).timeout(const Duration(seconds: 30));
     _okData(r, 'start session');
     final session = LiveAvatarSessionData.tryParse(r.body);
     if (session == null) {
@@ -342,23 +366,26 @@ class LiveAvatarService {
     DateTime? sessionStartedAt,
   }) async {
     final key = await _requireKey();
+    if (sessionId.trim().isEmpty) {
+      throw LiveAvatarException('no LiveAvatar session id for transcript');
+    }
     final lines = <LiveAvatarTranscriptLine>[];
     int? startTimestamp;
+    final seenCursors = <int>{};
     for (var page = 0; page < 20; page++) {
-      final uri = Uri.parse('$baseUrl/sessions/$sessionId/transcript')
+      final uri = Uri.parse('$baseUrl/sessions/'
+              '${Uri.encodeComponent(sessionId.trim())}/transcript')
           .replace(
         queryParameters: startTimestamp == null
             ? null
             : {'start_timestamp': '$startTimestamp'},
       );
-      final r = await _client
-          .get(uri, headers: {'X-API-KEY': key})
-          .timeout(const Duration(seconds: 30));
+      final r = await _client.get(uri,
+          headers: {'X-API-KEY': key}).timeout(const Duration(seconds: 30));
       final data = _okData(r, 'fetch transcript');
       final rawLines = data['transcript_data'];
       if (rawLines is! List) {
-        throw LiveAvatarException(
-            'transcript response had no transcript_data');
+        throw LiveAvatarException('transcript response had no transcript_data');
       }
       for (final raw in rawLines) {
         final line = LiveAvatarTranscriptLine.tryParse(
@@ -368,7 +395,10 @@ class LiveAvatarService {
         if (line != null) lines.add(line);
       }
       final next = data['next_timestamp'];
-      if (next is! int || next == startTimestamp) break;
+      // Stop on a repeated/cycling cursor (A->B->A would
+      // duplicate lines for 20 pages), not just an immediate
+      // repeat.
+      if (next is! int || !seenCursors.add(next)) break;
       startTimestamp = next;
     }
     return lines;
@@ -386,8 +416,7 @@ class LiveAvatarService {
       def.core,
       'Personality: ${def.personality}',
       'Speech style: ${def.speechStyle}',
-      if (def.interests.isNotEmpty)
-        'Interests: ${def.interests.join(', ')}.',
+      if (def.interests.isNotEmpty) 'Interests: ${def.interests.join(', ')}.',
       'Stay in character. Be natural and conversational — this is '
           'a spoken call, so keep replies concise and human.',
     ].join('\n');

@@ -4,6 +4,18 @@
 #include <stdlib.h>
 
 /**
+ * Retained dream broadcasts (mirrors the `recent` cap of 50).
+ */
+#define MAX_RETAINED_BROADCASTS 50
+
+/**
+ * Hard ceiling for a config-supplied intent queue capacity: a
+ * typo'd or hostile config must not turn the bounded queue into
+ * an unbounded one. The default remains 64.
+ */
+#define MAX_INTENT_QUEUE_CAPACITY 100000
+
+/**
  * Latency above this is treated as a failure signal by
  * [`CircuitBreaker::record_latency`]. The 250 ms threshold is the
  * value Richard supplied in the Tier-10 specification.
@@ -11,6 +23,13 @@
 #define LATENCY_FAILURE_THRESHOLD_MS 250
 
 #define ABI_VERSION 2
+
+/**
+ * Hard ceiling for the ring data area (64 MiB). The ring carries
+ * small IPC messages; anything larger is a config error, not a
+ * workload this build has.
+ */
+#define MAX_RING_CAPACITY ((64 * 1024) * 1024)
 
 /**
  * Maximum concurrent agent tasks. The myth's N ≤ 3, as policy.

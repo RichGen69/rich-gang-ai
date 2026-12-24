@@ -34,11 +34,9 @@ class Prosody {
     var pitch = cast.systemPitch;
     if (pad.pleasure < -0.4) pitch -= 0.08;
     if (pad.pleasure > 0.4) pitch += 0.06;
-    final stability =
-        (cast.stability - pad.arousal * 0.18).clamp(0.05, 1.0);
-    final style =
-        (cast.style + (pad.arousal > 0 ? pad.arousal * 0.25 : 0.0))
-            .clamp(0.0, 1.0);
+    final stability = (cast.stability - pad.arousal * 0.18).clamp(0.05, 1.0);
+    final style = (cast.style + (pad.arousal > 0 ? pad.arousal * 0.25 : 0.0))
+        .clamp(0.0, 1.0);
     return Prosody(
       rate: rate.toDouble(),
       pitch: pitch.clamp(0.5, 2.0).toDouble(),
@@ -90,8 +88,7 @@ class VoiceEngine {
 
   /// Speak [text] as [character], feeling [pad]. Returns the path
   /// actually used. Throws only if BOTH paths fail.
-  Future<VoicePath> speak(
-      CharacterDef character, Pad pad, String text) async {
+  Future<VoicePath> speak(CharacterDef character, Pad pad, String text) async {
     final clean = text.trim();
     if (clean.isEmpty) return lastPath = VoicePath.system;
     final prosody = Prosody.from(character.voice, pad);
@@ -125,8 +122,13 @@ class VoiceEngine {
     required String text,
     required Prosody prosody,
   }) async {
-    final uri = Uri.parse(
-        'https://api.elevenlabs.io/v1/text-to-speech/$voiceId');
+    if (voiceId.trim().isEmpty) {
+      throw StateError('no ElevenLabs voice id configured');
+    }
+    // One encoded path segment: a voice id with '/' or '..' must
+    // not walk to a different ElevenLabs route with the key.
+    final uri = Uri.parse('https://api.elevenlabs.io/v1/text-to-speech/'
+        '${Uri.encodeComponent(voiceId.trim())}');
     final r = await _client
         .post(
           uri,

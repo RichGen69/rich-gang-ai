@@ -321,6 +321,23 @@ class RoundtableSession extends ChangeNotifier {
 
   Timer? _timer;
   bool _stepping = false;
+  bool _disposed = false;
+
+  /// Conversation generation. start()/stop() bump it; a step
+  /// whose inference was in flight across a restart discards its
+  /// line instead of landing the OLD conversation's turn in the
+  /// new transcript/ledger chain.
+  int _generation = 0;
+
+  /// Serializes ledger recording: an interjection racing a
+  /// finishing generated turn must not fork the reply chain
+  /// (both reading the same parent and writing the same round).
+  Future<void> _recordChain = Future<void>.value();
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
 
   /// Last ledger turn this session wrote — the parent the next
   /// recorded turn replies to. Rounds keep incrementing: one
@@ -337,6 +354,7 @@ class RoundtableSession extends ChangeNotifier {
     String topic = '',
     bool spontaneousStart = false,
   }) {
+    _generation++;
     cast = withCast;
     this.topic = topic.trim().isNotEmpty
         ? topic.trim()
@@ -370,6 +388,7 @@ class RoundtableSession extends ChangeNotifier {
   }
 
   Future<void> stop() async {
+    _generation++;
     status = RoundtableStatus.stopped;
     _timer?.cancel();
     await _voice.stop();
@@ -383,8 +402,7 @@ class RoundtableSession extends ChangeNotifier {
     String two(int n) => n.toString().padLeft(2, '0');
     final b = StringBuffer()
       ..writeln('RICH GANG AI — THE ROUNDTABLE')
-      ..writeln(
-          'Topic: ${topic.isEmpty ? '(chosen by the crew)' : topic}')
+      ..writeln('Topic: ${topic.isEmpty ? '(chosen by the crew)' : topic}')
       ..writeln('Mode: ${mode.label}')
       ..writeln('Cast: ${cast.map((c) => c.name).join(', ')}')
       ..writeln();
@@ -452,6 +470,24 @@ class RoundtableSession extends ChangeNotifier {
     required String speakerRole,
     required String content,
     required String modelTier,
+  }) {
+    final run = _recordChain.then(
+      (_) => _recordToLedgerNow(
+        speakerName: speakerName,
+        speakerRole: speakerRole,
+        content: content,
+        modelTier: modelTier,
+      ),
+    );
+    _recordChain = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<List<RoomTurn>> _recordToLedgerNow({
+    required String speakerName,
+    required String speakerRole,
+    required String content,
+    required String modelTier,
   }) async {
     try {
       final parent = _lastLedgerTurn;
@@ -489,6 +525,8 @@ class RoundtableSession extends ChangeNotifier {
       return;
     }
     _stepping = true;
+    final generation = _generation;
+    var stale = false;
     try {
       final last = transcript.isEmpty ? null : transcript.last;
       final speaker = _turns.pick(
@@ -567,8 +605,7 @@ class RoundtableSession extends ChangeNotifier {
         var prompt = agent.roundtablePrompt(
           topic: topic,
           transcript: [
-            for (final t in transcript)
-              (speaker: t.speakerName, text: t.text),
+            for (final t in transcript) (speaker: t.speakerName, text: t.text),
           ],
           unhinged: unhinged,
           searchBlock: searchBlock,
@@ -599,6 +636,14 @@ class RoundtableSession extends ChangeNotifier {
         }
 
         text = await _router.run(InferenceTask.personaDialogue, prompt);
+      }
+
+      if (generation != _generation) {
+        // Restarted/stopped while inference was in flight: this
+        // line belongs to the old conversation. Discard it —
+        // no transcript entry, no ledger write, no appraisal.
+        stale = true;
+        return;
       }
 
       // The speaker feels its own line; everyone else hears it.
@@ -710,6 +755,12 @@ class RoundtableSession extends ChangeNotifier {
         notifyListeners();
       }
     } catch (e) {
+      if (generation != _generation) {
+        // The old conversation failed after a restart: it must
+        // not fail the new one.
+        stale = true;
+        return;
+      }
       failure = 'Inference unavailable — the conversation stopped '
           'rather than fake a line. ($e)';
       status = RoundtableStatus.failed;
@@ -717,6 +768,12 @@ class RoundtableSession extends ChangeNotifier {
       return;
     } finally {
       _stepping = false;
+      // A restart during the discarded step had its own step()
+      // dropped by the _stepping guard; kick the new
+      // conversation now so it does not stall.
+      if (stale && status == RoundtableStatus.running && !_disposed) {
+        unawaited(step());
+      }
     }
 
     // Human-feeling pacing between turns, then continue the loop.
@@ -746,6 +803,9 @@ class RoundtableSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    _generation++;
+    status = RoundtableStatus.stopped;
     _timer?.cancel();
     super.dispose();
   }

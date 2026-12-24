@@ -80,9 +80,9 @@ class _SettingsViewState extends State<SettingsView> {
           onPressed: () async {
             try {
               await save(controller.text);
-              setState(() => _msg = savedMessage);
+              if (mounted) setState(() => _msg = savedMessage);
             } catch (e) {
-              setState(() => _msg = '$e');
+              if (mounted) setState(() => _msg = '$e');
             }
           },
           child: Text('Save $label'),
@@ -92,10 +92,11 @@ class _SettingsViewState extends State<SettingsView> {
             onPressed: () async {
               try {
                 await clear();
+                if (!mounted) return;
                 controller.clear();
                 setState(() => _msg = '$label removed');
               } catch (e) {
-                setState(() => _msg = '$e');
+                if (mounted) setState(() => _msg = '$e');
               }
             },
             child: Text('Remove $label'),

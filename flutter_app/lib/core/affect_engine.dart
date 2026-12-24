@@ -50,11 +50,20 @@ class Pad {
 
   Map<String, dynamic> toJson() =>
       {'p': pleasure, 'a': arousal, 'd': dominance};
-  factory Pad.fromJson(Map<String, dynamic> j) => Pad(
-        (j['p'] as num).toDouble(),
-        (j['a'] as num).toDouble(),
-        (j['d'] as num).toDouble(),
-      );
+  factory Pad.fromJson(Map<String, dynamic> j) {
+    double axis(String k) {
+      final v = j[k];
+      // Finite + clamped to the documented -1..1 range: a stored
+      // 1e999 (Infinity) or 42 must not poison every later
+      // distance/emotion computation.
+      if (v is! num || !v.isFinite) {
+        throw FormatException('PAD axis $k is not a finite number');
+      }
+      return v.toDouble().clamp(-1.0, 1.0).toDouble();
+    }
+
+    return Pad(axis('p'), axis('a'), axis('d'));
+  }
 }
 
 /// Named emotions as PAD prototypes (standard PAD emotion mapping,
@@ -140,20 +149,45 @@ const Map<AffectEvent, Pad> _appraisals = {
 /// inspectable; a miss means no appraisal, never a guessed one.
 const Map<AffectEvent, List<String>> _cues = {
   AffectEvent.praised: [
-    'great', 'amazing', 'awesome', 'brilliant', 'perfect', 'love it',
-    'well done', 'impressive', 'genius', 'beautiful',
+    'great',
+    'amazing',
+    'awesome',
+    'brilliant',
+    'perfect',
+    'love it',
+    'well done',
+    'impressive',
+    'genius',
+    'beautiful',
   ],
   AffectEvent.insulted: [
-    'stupid', 'useless', 'dumb', 'pathetic', 'shut up', 'hate you',
-    'worthless', 'idiot',
+    'stupid',
+    'useless',
+    'dumb',
+    'pathetic',
+    'shut up',
+    'hate you',
+    'worthless',
+    'idiot',
   ],
   AffectEvent.thanked: ['thank', 'thanks', 'appreciated', 'grateful'],
   AffectEvent.romanticWarmth: [
-    'love you', 'miss you', 'kiss', 'beautiful', 'darling', 'baby',
-    'gorgeous', 'need you',
+    'love you',
+    'miss you',
+    'kiss',
+    'beautiful',
+    'darling',
+    'baby',
+    'gorgeous',
+    'need you',
   ],
   AffectEvent.disagreement: [
-    'wrong', 'disagree', 'no way', "that's not", 'nonsense', 'bullshit',
+    'wrong',
+    'disagree',
+    'no way',
+    "that's not",
+    'nonsense',
+    'bullshit',
   ],
   AffectEvent.agreement: ['exactly', 'agree', 'right', 'yes', 'true'],
 };
@@ -190,8 +224,7 @@ class AffectState {
 
   double get effectiveTalkativeness =>
       tunedTalkativeness ?? character.talkativeness;
-  double get effectiveVolatility =>
-      tunedVolatility ?? character.volatility;
+  double get effectiveVolatility => tunedVolatility ?? character.volatility;
 
   /// Apply an event, scaled by this character's volatility.
   void appraise(AffectEvent e) {

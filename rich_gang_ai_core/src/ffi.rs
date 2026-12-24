@@ -13,7 +13,11 @@
 //! RULES enforced in every function below:
 //! * JSON is built ONLY with `serde_json::json!` / serde serialisation.
 //!   Never `format!`, never string interpolation.
-//! * Every function taking a handle calls `handle::is_live` first.
+//! * Every function taking a handle resolves it through
+//!   `handle::get` first, which clones an `Arc<Daemon>` — a
+//!   concurrent stop can never free the daemon mid-call, and a
+//!   stopped handle (a never-reused id, not a pointer) can never
+//!   name a later daemon.
 //! * Every body is wrapped in `catch_unwind`; a panic becomes a structured
 //!   error (or a documented sentinel), never an unwind across the ABI.
 
@@ -40,14 +44,8 @@ fn error_ptr(code: &str) -> *mut c_char {
     json_ptr(serde_json::json!({ "error": code }))
 }
 
-fn daemon_ref<'a>(h: *mut c_void) -> Option<&'a Daemon> {
-    if !handle::is_live(h) {
-        return None;
-    }
-    // SAFETY: is_live guarantees the pointer was registered by
-    // rga_daemon_start and not yet unregistered by rga_daemon_stop, so it
-    // still points at a live Daemon allocation.
-    unsafe { (h as *const Daemon).as_ref() }
+fn daemon_ref(h: *mut c_void) -> Option<std::sync::Arc<Daemon>> {
+    handle::get(h)
 }
 
 fn cstr_arg<'a>(p: *const c_char, name: &str) -> Result<&'a str, *mut c_char> {
@@ -114,8 +112,7 @@ pub extern "C" fn rga_daemon_start(config_json: *const c_char) -> *mut c_void {
         };
         match Daemon::new(cfg) {
             Ok(d) => {
-                let h = Box::into_raw(Box::new(d)) as *mut c_void;
-                handle::register(h);
+                let h = handle::register(std::sync::Arc::new(d));
                 // Milestone 1 proof line: `adb logcat -s RGA.Rust` shows this.
                 log::info!("[RICHARD] daemon online");
                 log::debug!("rga_daemon_start: exit ok");
@@ -138,14 +135,10 @@ pub extern "C" fn rga_daemon_start(config_json: *const c_char) -> *mut c_void {
 pub extern "C" fn rga_daemon_stop(h: *mut c_void) {
     log::debug!("rga_daemon_stop: entry");
     let _ = catch_unwind(AssertUnwindSafe(|| {
-        // Unregister FIRST so no other call can observe the handle as live
-        // while the allocation is being dropped.
+        // Unregister FIRST so no new call can resolve the handle.
+        // Calls already in flight hold an Arc clone and finish
+        // safely; the daemon drops when the last clone returns.
         if handle::unregister(h) {
-            // SAFETY: unregister succeeded exactly once, so this is the only
-            // code path that can reconstruct and drop this Box.
-            unsafe {
-                drop(Box::from_raw(h as *mut Daemon));
-            }
             log::info!("daemon stopped");
         } else {
             log::debug!("rga_daemon_stop: invalid handle, no-op");
@@ -1486,4 +1479,42 @@ mod tests {
         assert_eq!(v["error"], "reclaim_cap_must_be_positive");
         rga_daemon_stop(h);
     }
+    #[test]
+    fn stale_handle_stays_invalid_after_restart_and_concurrent_stop_is_safe() {
+        // Chaos/endurance: hammer tick+personas from threads while
+        // the main thread stops the daemon. Every call must either
+        // succeed or report invalid_handle/0 — never crash (the
+        // old raw-pointer registry could free mid-call).
+        let h = start();
+        assert!(!h.is_null());
+        let addr = h as usize;
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(move || {
+                    let h = addr as *mut c_void;
+                    for _ in 0..200 {
+                        let _ = rga_dream_cycle_tick(h);
+                        let s = take(rga_personas(h));
+                        assert!(s.contains("personas") || s.contains("invalid_handle"));
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rga_daemon_stop(h);
+        for w in workers {
+            w.join().unwrap();
+        }
+        // Stale handle: explicit errors, and a fresh daemon does
+        // not resurrect it (never-reused ids, no ABA).
+        assert_eq!(rga_dream_cycle_tick(h), 0);
+        assert!(take(rga_personas(h)).contains("invalid_handle"));
+        let h2 = start();
+        assert_ne!(h, h2);
+        assert!(take(rga_personas(h)).contains("invalid_handle"));
+        assert!(take(rga_personas(h2)).contains("personas"));
+        rga_daemon_stop(h2);
+        rga_daemon_stop(h2); // idempotent
+    }
 }
+

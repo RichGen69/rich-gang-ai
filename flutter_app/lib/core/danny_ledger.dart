@@ -95,11 +95,16 @@ class DannyLedger {
     };
     if (kind == null) return false;
     final clean = excerpt.trim().replaceAll(RegExp(r'\s+'), ' ');
+    var cut = clean.length > 120 ? 120 : clean.length;
+    if (cut > 0 && cut < clean.length) {
+      final unit = clean.codeUnitAt(cut - 1);
+      if (unit >= 0xD800 && unit <= 0xDBFF) cut--;
+    }
     _entries.add(LedgerEntry(
       kind: kind,
       whoId: whoId,
       reason: appraisalEvent,
-      excerpt: clean.length > 120 ? clean.substring(0, 120) : clean,
+      excerpt: clean.substring(0, cut),
       at: at ?? DateTime.now(),
     ));
     if (_entries.length > 500) {
@@ -115,8 +120,8 @@ class DannyLedger {
       return 'Ledger: empty — no kindness or slight recorded yet.';
     }
     String latest(LedgerKind k) {
-      final e = _entries.lastWhere((x) => x.kind == k,
-          orElse: () => _entries.first);
+      final e =
+          _entries.lastWhere((x) => x.kind == k, orElse: () => _entries.first);
       return e.kind != k
           ? 'none'
           : '${e.whoId} (${e.reason}, '
@@ -128,8 +133,9 @@ class DannyLedger {
         '. Latest slight: ${latest(LedgerKind.slight)}.';
   }
 
-  Map<String, dynamic> toJson() =>
-      {'entries': [for (final e in _entries) e.toJson()]};
+  Map<String, dynamic> toJson() => {
+        'entries': [for (final e in _entries) e.toJson()]
+      };
 
   factory DannyLedger.fromJson(Map<String, dynamic> j) {
     final l = DannyLedger();
@@ -160,8 +166,7 @@ class DannyLedger {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(_key);
       if (raw != null) {
-        ledger = DannyLedger.fromJson(
-            jsonDecode(raw) as Map<String, dynamic>);
+        ledger = DannyLedger.fromJson(jsonDecode(raw) as Map<String, dynamic>);
       }
     } catch (_) {
       // Unreadable store = a fresh ledger; it claims no history.

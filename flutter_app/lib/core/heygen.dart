@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'provider_response.dart';
 import 'secure_keys.dart';
 
 /// HeyGen Interactive Avatar — voice + video calling with the
@@ -70,8 +71,7 @@ class HeyGenSession {
       if (sid is! String || tok is! String || url is! String) {
         return null;
       }
-      return HeyGenSession(
-          sessionId: sid, accessToken: tok, liveKitUrl: url);
+      return HeyGenSession(sessionId: sid, accessToken: tok, liveKitUrl: url);
     } catch (_) {
       return null;
     }
@@ -92,6 +92,16 @@ class HeyGenService {
   static const _base = 'https://api.heygen.com/v1';
   String? _token;
 
+  /// Sessions this service started and has not stopped. The
+  /// cached session token is dropped when the last one stops,
+  /// and immediately on any 401/403 (expired/revoked token or a
+  /// replaced API key must not be retried forever from cache).
+  final Set<String> _activeSessions = <String>{};
+
+  void _dropTokenIfAuthRejected(int statusCode) {
+    if (statusCode == 401 || statusCode == 403) _token = null;
+  }
+
   Future<String> _sessionToken(String apiKey) async {
     if (_token != null) return _token!;
     final r = await _client.post(
@@ -99,18 +109,25 @@ class HeyGenService {
       headers: {'x-api-key': apiKey},
     ).timeout(const Duration(seconds: 20));
     if (r.statusCode != 200) {
-      throw HeyGenUnavailable(
-          'token request HTTP ${r.statusCode}'
+      throw HeyGenUnavailable('token request HTTP ${r.statusCode}'
           '${r.statusCode == 404 ? ' — the v1 token endpoint did not '
               'answer in pre-flight checks either; HeyGen may have '
               'moved it to v3. Verify in your HeyGen developer '
               'console before debugging the app.' : ''}');
     }
-    final doc = jsonDecode(r.body) as Map<String, dynamic>;
-    final data = doc['data'] as Map<String, dynamic>?;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(r.body);
+    } on FormatException {
+      throw HeyGenUnavailable(
+          'token response was not JSON: ${providerBodyExcerpt(r.body)}');
+    }
+    final data = decoded is Map<String, dynamic> ? decoded['data'] : null;
     // Both documented shapes: {data:{token}} and
     // {data:{access_token}} (SDK token-extraction notes).
-    final token = data?['token'] ?? data?['access_token'];
+    final token = data is Map<String, dynamic>
+        ? (data['token'] ?? data['access_token'])
+        : null;
     if (token is! String || token.isEmpty) {
       throw HeyGenUnavailable('token response had no token');
     }
@@ -126,8 +143,7 @@ class HeyGenService {
   }) async {
     final key = await SecureKeys.heyGenKey;
     if (key == null || key.isEmpty) {
-      throw HeyGenUnavailable(
-          'no HeyGen API key in secure storage (Settings)');
+      throw HeyGenUnavailable('no HeyGen API key in secure storage (Settings)');
     }
     if (avatarName.trim().isEmpty) {
       throw HeyGenUnavailable(
@@ -150,8 +166,9 @@ class HeyGenService {
         )
         .timeout(const Duration(seconds: 30));
     if (created.statusCode != 200) {
-      throw HeyGenUnavailable(
-          'streaming.new HTTP ${created.statusCode}: ${created.body}');
+      _dropTokenIfAuthRejected(created.statusCode);
+      throw HeyGenUnavailable('streaming.new HTTP ${created.statusCode}: '
+          '${providerBodyExcerpt(created.body)}');
     }
     final session = HeyGenSession.tryParse(created.body);
     if (session == null) {
@@ -165,9 +182,13 @@ class HeyGenService {
         )
         .timeout(const Duration(seconds: 30));
     if (started.statusCode != 200) {
-      throw HeyGenUnavailable(
-          'streaming.start HTTP ${started.statusCode}');
+      _dropTokenIfAuthRejected(started.statusCode);
+      // The session was created server-side; do not orphan it
+      // (it bills/idles until expiry) when start fails.
+      await stop(session);
+      throw HeyGenUnavailable('streaming.start HTTP ${started.statusCode}');
     }
+    _activeSessions.add(session.sessionId);
     return session;
   }
 
@@ -192,12 +213,15 @@ class HeyGenService {
         )
         .timeout(const Duration(seconds: 30));
     if (r.statusCode != 200) {
+      _dropTokenIfAuthRejected(r.statusCode);
       throw HeyGenUnavailable('streaming.task HTTP ${r.statusCode}');
     }
   }
 
   Future<void> stop(HeyGenSession session) async {
+    _activeSessions.remove(session.sessionId);
     final token = _token;
+    if (_activeSessions.isEmpty) _token = null;
     if (token == null) return;
     try {
       await _client

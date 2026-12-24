@@ -36,7 +36,7 @@ class DreamCycleService : Service() {
         @JvmStatic external fun nativeStop(handle: Long)
     }
 
-    private var handle: Long = 0L
+    @Volatile private var handle: Long = 0L
     private var worker: Thread? = null
     @Volatile private var running: Boolean = false
 
@@ -135,11 +135,16 @@ class DreamCycleService : Service() {
                     val n = nativeTick(handle)
                     Log.i(TAG, "tick=$n")
                 }
+            } catch (t: Throwable) {
+                Log.e(TAG, "tick failed", t)
+            }
+            // Sleep OUTSIDE the tick try: a tick that throws every
+            // time must not spin the loop (CPU + log spam) — the
+            // next attempt is always one interval later.
+            try {
                 Thread.sleep(TICK_MS)
             } catch (_: InterruptedException) {
                 return
-            } catch (t: Throwable) {
-                Log.e(TAG, "tick failed", t)
             }
         }
     }

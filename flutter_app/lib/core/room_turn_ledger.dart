@@ -123,6 +123,23 @@ class RoomTurn {
     if (replyToTurnId != null && replyToTurnId is! int) return null;
     final at = DateTime.tryParse(createdAt);
     if (at == null) return null;
+    // Stored records must satisfy the same invariants addTurn
+    // enforces — a hand-edited/corrupt record with id<=0, a
+    // bogus role, or oversize content is malformed, not a turn.
+    if (id < 1 ||
+        roundIndex < 1 ||
+        (replyToTurnId is int && replyToTurnId < 1) ||
+        roomId.trim().isEmpty ||
+        roomId.length > RoomTurnLedger.maxRoomIdChars ||
+        speakerName.trim().isEmpty ||
+        speakerName.length > RoomTurnLedger.maxSpeakerNameChars ||
+        !RoomTurnLedger.allowedRoles.contains(speakerRole) ||
+        content.isEmpty ||
+        content.length > RoomTurnLedger.maxTurnChars ||
+        (targetSpeaker is String &&
+            targetSpeaker.length > RoomTurnLedger.maxSpeakerNameChars)) {
+      return null;
+    }
     return RoomTurn(
       id: id,
       roomId: roomId,
@@ -139,7 +156,11 @@ class RoomTurn {
 }
 
 class RoomTurnLedger {
-  RoomTurnLedger({this.maxTurnsPerRoom = 250});
+  RoomTurnLedger({this.maxTurnsPerRoom = 250}) {
+    if (maxTurnsPerRoom < 1) {
+      throw ArgumentError('maxTurnsPerRoom must be at least 1');
+    }
+  }
 
   static const storageKey = 'room_turns_v1';
 
@@ -156,6 +177,17 @@ class RoomTurnLedger {
   final int maxTurnsPerRoom;
 
   final List<RoomTurn> _turns = [];
+
+  /// Next id to assign. Persisted alongside the turns so ids are
+  /// never reused — including after clearAll/clearRoom empties
+  /// the list (the old max-id+1 derivation reused id 1 then,
+  /// breaking the documented never-reused invariant and any
+  /// replyToTurnId still held by a caller).
+  int _nextId = 1;
+
+  /// Serializes saves: concurrent addTurn calls must not let an
+  /// older snapshot's platform write land after a newer one.
+  Future<void> _saveChain = Future<void>.value();
 
   /// Last persistence failure, or null when the last load/save
   /// succeeded. Persistence degrades to in-memory only on
@@ -181,21 +213,39 @@ class RoomTurnLedger {
       final prefs = await SharedPreferences.getInstance();
       final raw = prefs.getString(storageKey);
       if (raw == null) {
+        _turns.clear();
+        _nextId = 1;
         lastPersistenceError = null;
         return;
       }
       final decoded = jsonDecode(raw);
-      if (decoded is! List) {
+      // Current shape: {"nextId": N, "turns": [...]}. Legacy
+      // shape (pre-2026-12-24 audit): a bare list of turns.
+      final List<dynamic> items;
+      var storedNextId = 1;
+      if (decoded is List) {
+        items = decoded;
+      } else if (decoded is Map<String, dynamic> && decoded['turns'] is List) {
+        items = decoded['turns'] as List<dynamic>;
+        final n = decoded['nextId'];
+        if (n is int && n >= 1) storedNextId = n;
+      } else {
+        _turns.clear();
+        _nextId = 1;
         lastPersistenceError = 'stored ledger is malformed; starting empty';
         return;
       }
       final restored = <RoomTurn>[];
-      for (final item in decoded) {
+      final seenIds = <int>{};
+      for (final item in items) {
         final turn = RoomTurn.fromJson(item);
-        if (turn == null) {
-          // Malformed: empty, never partial — and announced.
-          lastPersistenceError =
-              'stored ledger is malformed; starting empty';
+        if (turn == null || !seenIds.add(turn.id)) {
+          // Malformed (or duplicate ids): empty, never partial —
+          // and actually cleared, so a reload over corrupt
+          // storage cannot keep serving the previous turns.
+          _turns.clear();
+          _nextId = 1;
+          lastPersistenceError = 'stored ledger is malformed; starting empty';
           return;
         }
         restored.add(turn);
@@ -203,6 +253,13 @@ class RoomTurnLedger {
       _turns
         ..clear()
         ..addAll(restored);
+      final maxId = restored.fold<int>(0, (m, t) => t.id > m ? t.id : m);
+      _nextId = storedNextId > maxId ? storedNextId : maxId + 1;
+      // A stored ledger over the per-room cap (cap lowered, or
+      // hand-edited) rolls off oldest-first on load too.
+      for (final room in restored.map((t) => t.roomId).toSet()) {
+        _enforceCaps(room);
+      }
       lastPersistenceError = null;
     } catch (e) {
       _turns.clear();
@@ -210,20 +267,29 @@ class RoomTurnLedger {
     }
   }
 
-  Future<void> _save() async {
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final ok = await prefs.setString(
-        storageKey,
-        jsonEncode([for (final t in _turns) t.toJson()]),
-      );
-      lastPersistenceError =
-          ok ? null : 'ledger save was refused by storage';
-    } catch (e) {
-      // Persistence failure degrades to in-memory only — and is
-      // recorded in lastPersistenceError for the UI to surface.
-      lastPersistenceError = 'ledger save failed: $e';
-    }
+  Future<void> _save() {
+    // Chain onto the previous save so platform writes land in
+    // call order; the snapshot is encoded when this save runs,
+    // so it always carries the newest state.
+    final run = _saveChain.then((_) async {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        final ok = await prefs.setString(
+          storageKey,
+          jsonEncode({
+            'nextId': _nextId,
+            'turns': [for (final t in _turns) t.toJson()],
+          }),
+        );
+        lastPersistenceError = ok ? null : 'ledger save was refused by storage';
+      } catch (e) {
+        // Persistence failure degrades to in-memory only — and is
+        // recorded in lastPersistenceError for the UI to surface.
+        lastPersistenceError = 'ledger save failed: $e';
+      }
+    });
+    _saveChain = run;
+    return run;
   }
 
   void _enforceCaps(String roomId) {
@@ -329,6 +395,11 @@ class RoomTurnLedger {
     var parentId = replyToTurnId;
     var round = roundIndex;
     for (final piece in pieces) {
+      // Cap enforcement is deferred to the end of the chain:
+      // enforcing per-piece could evict the parent piece in a
+      // small-cap room and fail the next piece mid-write,
+      // leaving a partial chain. Roll-off still applies to the
+      // finished chain as a whole.
       final turn = await _insert(
         room: room,
         speaker: speaker,
@@ -338,11 +409,14 @@ class RoomTurnLedger {
         replyToTurnId: parentId,
         roundIndex: round,
         modelTier: modelTier,
+        enforceCap: false,
       );
       written.add(turn);
       parentId = turn.id;
       round = turn.roundIndex + 1;
     }
+    _enforceCaps(room);
+    await _save();
     return written;
   }
 
@@ -366,9 +440,14 @@ class RoomTurnLedger {
       }
       if (split <= 0) {
         // No whitespace to split on (or only at position 0, which
-        // would make an empty first piece): hard cut at the cap.
-        pieces.add(rest.substring(0, maxTurnChars));
-        rest = rest.substring(maxTurnChars);
+        // would make an empty first piece): hard cut at the cap,
+        // backed off one code unit if the cut would split a
+        // surrogate pair (lone surrogates corrupt JSON storage).
+        var cut = maxTurnChars;
+        final unit = rest.codeUnitAt(cut - 1);
+        if (unit >= 0xD800 && unit <= 0xDBFF) cut--;
+        pieces.add(rest.substring(0, cut));
+        rest = rest.substring(cut);
       } else {
         pieces.add(rest.substring(0, split + 1));
         rest = rest.substring(split + 1);
@@ -391,6 +470,7 @@ class RoomTurnLedger {
     required int? replyToTurnId,
     required int roundIndex,
     required String modelTier,
+    bool enforceCap = true,
   }) async {
     if (text.isEmpty || text.length > maxTurnChars) {
       throw ArgumentError('content must be 1..$maxTurnChars characters');
@@ -408,19 +488,15 @@ class RoomTurnLedger {
         throw StateError('Parent turn not found in room');
       }
       if (roundIndex != parent.roundIndex + 1) {
-        throw StateError(
-            'Reply roundIndex must equal parent roundIndex + 1');
+        throw StateError('Reply roundIndex must equal parent roundIndex + 1');
       }
     } else if (roundIndex != 1) {
       throw StateError(
           'A turn without replyToTurnId must start at roundIndex 1');
     }
 
-    final nextId = _turns.isEmpty
-        ? 1
-        : _turns.map((t) => t.id).reduce((a, b) => a > b ? a : b) + 1;
     final turn = RoomTurn(
-      id: nextId,
+      id: _nextId++,
       roomId: room,
       speakerName: speaker,
       speakerRole: role,
@@ -432,7 +508,7 @@ class RoomTurnLedger {
       createdAt: DateTime.now(),
     );
     _turns.add(turn);
-    _enforceCaps(room);
+    if (enforceCap) _enforceCaps(room);
     await _save();
     return turn;
   }
